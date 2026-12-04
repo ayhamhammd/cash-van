@@ -61,13 +61,21 @@ export class CollectionsController {
     summary: 'Daily collection summary',
     description: 'Daily totals: collected / cash / cheque / pending / overdue.',
   })
-  @ApiQuery({ name: 'date', required: false, description: 'Day to summarize (YYYY-MM-DD); defaults to today', example: '2026-05-23' })
-  @ApiOkResponse({ description: 'Daily collection totals' })
+  @ApiQuery({ name: 'date', required: false, description: 'Day to summarize (YYYY-MM-DD); defaults to today. Ignored when from/to is given.', example: '2026-05-23' })
+  @ApiQuery({ name: 'from', required: false, description: 'Start of the range (ISO), as the list takes it' })
+  @ApiQuery({ name: 'to', required: false, description: 'End of the range (ISO), as the list takes it' })
+  @ApiQuery({ name: 'repId', required: false, description: 'Only this rep (within the caller\'s scope)' })
+  @ApiQuery({ name: 'method', required: false, enum: ['cash', 'cheque'] })
+  @ApiOkResponse({ description: 'Collection totals for the day or range' })
   async summary(
     @CurrentUser() user: AuthenticatedUser,
     @Query('date') date?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('repId') repId?: string,
+    @Query('method') method?: string,
   ) {
-    return this.collections.summary(date, await this.repScope.visibleRepIds(user));
+    return this.collections.summary(date, await this.repScope.visibleRepIds(user), { from, to, repId, method });
   }
 
   @Get('aging')

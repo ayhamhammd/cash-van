@@ -521,20 +521,53 @@ export class CollectionsService {
     return { deposited, skipped };
   }
 
+  /**
+   * Totals for the collections screen.
+   *
+   * With no range it is one UTC day (`date`, default today), as it always was.
+   * With `from`/`to` — the same ISO bounds the list is filtered by — it covers
+   * exactly the rows the list shows, together with the list's rep and method.
+   * The screen used to label these figures "today" while the table under them
+   * listed every collection since September; now the two read the same rows.
+   */
   async summary(
     date?: string,
     visibleRepIds: string[] | null = null,
+    filter: { from?: string; to?: string; repId?: string; method?: string } = {},
   ): Promise<CollectionsSummary> {
     const day = date ?? new Date().toISOString().slice(0, 10);
-    const start = new Date(`${day}T00:00:00.000Z`);
-    const end = new Date(`${day}T23:59:59.999Z`);
+    const parse = (v: string | undefined, name: string) => {
+      if (!v) return undefined;
+      const d = new Date(v);
+      if (Number.isNaN(d.getTime())) throw new BadRequestException(`${name} is not a date: ${v}`);
+      return d;
+    };
+    const from = parse(filter.from, 'from');
+    const to = parse(filter.to, 'to');
+    const ranged = from !== undefined || to !== undefined;
+    const collectedAt = !ranged
+      ? Between(new Date(`${day}T00:00:00.000Z`), new Date(`${day}T23:59:59.999Z`))
+      : from && to
+        ? Between(from, to)
+        : from
+          ? MoreThanOrEqual(from)
+          : LessThanOrEqual(to!);
+
+    // The rep filter narrows the caller's scope; it never widens it.
+    const repIds =
+      filter.repId === undefined
+        ? visibleRepIds
+        : visibleRepIds === null || visibleRepIds.includes(filter.repId)
+          ? [filter.repId]
+          : [];
 
     const dayRows = await this.collections.find({
       where: {
-        collectedAt: Between(start, end),
+        collectedAt,
+        ...(filter.method === 'cash' || filter.method === 'cheque' ? { method: filter.method } : {}),
         // In([]) compiles to 0=1, so a scope of nobody sums nothing rather than
         // falling through to the company total.
-        ...(visibleRepIds === null ? {} : { repId: In(visibleRepIds) }),
+        ...(repIds === null ? {} : { repId: In(repIds) }),
       },
     });
     const sumBy = (pred: (c: Collection) => boolean) =>
