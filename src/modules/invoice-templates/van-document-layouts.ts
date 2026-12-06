@@ -249,7 +249,7 @@ const rule = (id: string, zone: string, y: number, style: 'solid' | 'dashed' = '
 });
 const tkv = (id: string, zone: string, y: number, rows: Array<[string, string]>, props: El = {}): El => ({
   id, type: 'TOTALS_BLOCK', zone, x: 0, y, width: TW, height: null,
-  props: { style: 'meta', direction: 'rtl', thermal: true, rows: rows.map(([label, value]) => ({ label, labelAr: label, value })), ...props },
+  props: { style: 'meta', direction: 'rtl', rows: rows.map(([label, value]) => ({ label, labelAr: label, value })), ...props },
 });
 const thermalPage = (header: number) => ({
   width: 80, height: null, unit: 'mm',
@@ -265,102 +265,193 @@ function thermalHead(p: string): El[] {
   ];
 }
 
+// The roll's type scale, in pt — the slip's own sizes (sp on its 320 dp paper, 4 dp per mm).
+const PT = { company: 21.26, title: 15.59, total: 15.59, totalValue: 17.01, row: 12.76, sub: 12.76, head: 12.05, min: 11.34 };
+const RW = 73; // 80 mm less 3.5 mm each side (the slip's 14 dp padding)
+
+/**
+ * Lays blocks top to bottom. On the roll the app stacks them in this order at
+ * their natural height; y and height here only give the designer's canvas a
+ * faithful picture. Spacing is SPACER blocks and divider heights, as on the slip.
+ */
+function stack() {
+  let y = 0;
+  const els: El[] = [];
+  const add = (zone: string, el: El, height: number): El => {
+    const out = { ...el, zone, y, height: el.height === null ? null : height };
+    els.push(out);
+    y += height;
+    return out;
+  };
+  return { els, add, reset: () => { y = 0; } };
+}
+
+const rText = (id: string, content: string, fontSize: number, props: El = {}): El => ({
+  id, type: 'TEXT', x: 0, width: RW,
+  props: { content, fontSize, fontWeight: 'bold', align: 'center', direction: 'rtl', color: BLACK, ...props },
+});
+const rRule = (id: string, style: 'solid' | 'dashed', props: El = {}): El => ({
+  id, type: 'DIVIDER', x: 0, width: RW, props: { color: BLACK, style, thickness: 0.5, ...props },
+});
+const rSpace = (id: string): El => ({ id, type: 'SPACER', x: 0, width: RW, props: {} });
+const rKv = (id: string, rows: Array<[string, string, string?]>, props: El = {}): El => ({
+  id, type: 'TOTALS_BLOCK', x: 0, width: RW,
+  props: {
+    style: 'meta', direction: 'rtl', fontSize: PT.row, rowPadding: 0.5,
+    rows: rows.map(([label, value, style]) => ({ label, labelAr: label, value, ...(style ? { style } : {}) })),
+    ...props,
+  },
+});
+
+/** The slip the app printed before the designer: reproduced block for block. */
 function thermalVoucher(type: VanDocumentType): Record<string, unknown> {
   const p = `${type.toLowerCase()}_t`;
+  const { els, add, reset } = stack();
+  // ── header: logo, company, branch | tax, phone ──
+  add('header', { id: `${p}_logo`, type: 'LOGO', x: 0, width: RW, props: { fit: 'contain', align: 'center' } }, 37.5);
+  add('header', rSpace(`${p}_s0`), 2);
+  add('header', rText(`${p}_co`, '{{company.name}}', PT.company, { fontWeight: 'extrabold', letterSpacing: 0.35 }), 10);
+  add('header', rText(`${p}_co_sub`, '{{doc.companySub}}', PT.sub, { lineHeight: 1.22 }), 6);
+  add('header', rText(`${p}_co_phone`, '{{doc.companyPhone}}', PT.sub, { lineHeight: 1.22 }), 6);
+  reset();
+  // ── body ──
+  add('body', rRule(`${p}_r1`, 'solid'), 4.5);
+  add('body', rText(`${p}_tag`, '{{doc.typeTag}}', PT.title, { fontWeight: 'extrabold', style: 'tag' }), 9);
+  add('body', rRule(`${p}_r2`, 'dashed'), 4);
+  add('body', rKv(`${p}_meta`, [
+    ['{{doc.numberLabel}}', '{{doc.numberHash}}'],
+    ['الفاتورة الأصلية', '{{doc.referenceHash}}'],
+    ['التاريخ', '{{doc.dateTime}}'],
+    ['المندوب', '{{doc.salesman}}'],
+    ['هاتف المندوب', '{{doc.salesmanPhone}}'],
+  ]), 27);
+  add('body', rRule(`${p}_r3`, 'dashed'), 4);
+  add('body', rKv(`${p}_cust`, [
+    ['العميل', '{{doc.customer}}'],
+    ['رمز العميل', '{{doc.customerCode}}'],
+    ['الرقم الضريبي', '{{doc.customerTax}}'],
+  ]), 16);
+  add('body', rRule(`${p}_r4`, 'dashed', { showIf: '{{doc.paymentHeader}}' }), 4);
+  add('body', rKv(`${p}_pay`, [['طريقة الدفع', '{{doc.paymentHeader}}', 'boxed']]), 7);
+  add('body', rRule(`${p}_r5`, 'solid'), 4.5);
+  add('body', {
+    id: `${p}_lines`, type: 'REPORT_TABLE', x: 0, width: RW,
+    props: {
+      // The item's name on its own line, the figures in a row under it, then its
+      // code and barcode — the only way six columns fit 80 mm at a readable size.
+      style: 'stacked', direction: 'rtl', fontSize: PT.min, headerFontSize: PT.head, titleFontSize: PT.row,
+      subLines: ['sku', 'barcode'], boldKeys: ['unit', 'total'],
+      columns: [
+        { key: 'name', labelAr: 'الصنف', labelEn: 'Item', width: RW, align: 'right' },
+        { key: 'qty', labelAr: 'الكمية', labelEn: 'Qty', width: 9.5, align: 'center' },
+        { key: 'unit', labelAr: 'الوحدة', labelEn: 'Unit', width: 9.5, align: 'center' },
+        { key: 'tax', labelAr: 'الضريبة', labelEn: 'Tax', width: 10, align: 'center' },
+        { key: 'price', labelAr: 'السعر', labelEn: 'Price', width: 11, align: 'center' },
+        { key: 'discount', labelAr: 'خصم', labelEn: 'Disc.', width: 10, align: 'center' },
+        { key: 'total', labelAr: 'الإجمالي', labelEn: 'Total', width: 12.5, align: 'center' },
+      ],
+    },
+  }, 40);
+  add('body', rRule(`${p}_r6`, 'dashed'), 4);
+  add('body', rKv(`${p}_totals`, [
+    ['المجموع الفرعي', '{{doc.subtotalGross}}'],
+    ['{{doc.offer1Label}}', '{{doc.offer1}}'],
+    ['{{doc.offer2Label}}', '{{doc.offer2}}'],
+    ['{{doc.offer3Label}}', '{{doc.offer3}}'],
+    ['{{doc.offer4Label}}', '{{doc.offer4}}'],
+    ['{{doc.offer5Label}}', '{{doc.offer5}}'],
+    ['إجمالي خصم العروض', '{{doc.offersTotal}}'],
+    ['خصم الأصناف', '{{doc.lineDiscount}}'],
+    ['إجمالي الخصم', '{{doc.discountSigned}}'],
+    ['{{doc.taxLabel}}', '{{doc.taxSigned}}'],
+    ['عدد الأصناف', '{{doc.itemCount}}'],
+    ['طريقة الدفع', '{{doc.paymentFooter}}'],
+  ], { rowPadding: 0.75 }), 30);
+  add('body', rSpace(`${p}_s1`), 1);
+  add('body', rKv(`${p}_grand`, [['الإجمالي', '{{doc.total}}', 'grand']]), 12);
+  add('body', rSpace(`${p}_s2`), 1.5);
+  add('body', rText(`${p}_notes`, 'ملاحظات: {{doc.notes}}', PT.min, { align: 'right', lineHeight: 1.25 }), 6);
+  add('body', rSpace(`${p}_s3`), 3);
+  add('body', { ...rText(`${p}_sig`, 'توقيع المستلم', PT.row), x: 8, width: RW - 16 }, 6);
+  add('body', rSpace(`${p}_s4`), 4);
+  add('body', { ...rRule(`${p}_sig_rule`, 'solid'), x: 8, width: RW - 16 }, 0.5);
+  add('body', rSpace(`${p}_s5`), 2.5);
+  add('body', { id: `${p}_qr`, type: 'QR_CODE', x: 18.5, width: 36, props: { data: '{{doc.qr}}' } }, 36);
+  add('body', rSpace(`${p}_s6`), 1);
+  add('body', rText(`${p}_qr_cap`, '{{doc.qrCaption}}', PT.min, { lineHeight: 1.25 }), 6);
+  add('body', rText(`${p}_qr_pending`, '{{doc.qrPending}}', PT.min, { lineHeight: 1.25 }), 6);
+  add('body', rSpace(`${p}_s7`), 2);
+  add('body', rText(`${p}_stars`, '* * * * * * * *', PT.row, { fontWeight: 'extrabold', letterSpacing: 2.13, direction: 'ltr' }), 6);
+  add('body', rSpace(`${p}_s8`), 1);
+  add('body', rText(`${p}_thanks`, 'شكراً لتعاملكم معنا', PT.row, { fontWeight: 'extrabold' }), 6);
+  add('body', rSpace(`${p}_s9`), 0.5);
+  add('body', rText(`${p}_powered`, 'Powered by 7Software', PT.min, { direction: 'ltr', lineHeight: 1.25 }), 5);
   return {
     version: 1,
-    layout: thermalPage(106),
-    elements: [
-      ...thermalHead(p),
-      rule(`${p}_r1`, 'header', 33),
-      text(`${p}_title`, 'header', 22, 35, 30, 8, '{{doc.typeTag}}', { fontSize: 13, fontWeight: 'bold', align: 'center', direction: 'rtl', color: BLACK, style: 'box' }),
-      rule(`${p}_r2`, 'header', 45, 'dashed'),
-      tkv(`${p}_meta`, 'header', 46, [
-        ['{{doc.numberLabel}}', '{{doc.numberHash}}'],
-        ['الفاتورة الأصلية', '{{doc.referenceHash}}'],
-        ['التاريخ', '{{doc.dateTime}}'],
-        ['المندوب', '{{doc.salesman}}'],
-        ['هاتف المندوب', '{{doc.salesmanPhone}}'],
-      ]),
-      rule(`${p}_r3`, 'header', 73, 'dashed'),
-      tkv(`${p}_cust`, 'header', 74, [
-        ['العميل', '{{doc.customer}}'],
-        ['رمز العميل', '{{doc.customerCode}}'],
-        ['الرقم الضريبي', '{{doc.customerTax}}'],
-      ]),
-      rule(`${p}_r4`, 'header', 91, 'dashed'),
-      tkv(`${p}_pay`, 'header', 92, [['طريقة الدفع', '{{doc.payment}}']]),
-      rule(`${p}_r5`, 'header', 99),
-      {
-        id: `${p}_lines`, type: 'REPORT_TABLE', zone: 'body', x: 0, y: 0, width: TW, height: 40,
-        props: {
-          direction: 'rtl', fontSize: 11, rowLines: 2, thermal: true,
-          columns: [
-            { key: 'name', labelAr: 'الصنف', labelEn: 'Item', width: 24, align: 'right' },
-            { key: 'qty', labelAr: 'الكمية', labelEn: 'Qty', width: 9, align: 'center' },
-            { key: 'price', labelAr: 'السعر', labelEn: 'Price', width: 11, align: 'center' },
-            { key: 'tax', labelAr: 'الضريبة', labelEn: 'Tax', width: 9, align: 'center' },
-            { key: 'discount', labelAr: 'الخصم', labelEn: 'Disc.', width: 9, align: 'center' },
-            { key: 'total', labelAr: 'الإجمالي', labelEn: 'Total', width: 12, align: 'left' },
-          ],
-        },
-      },
-      rule(`${p}_r6`, 'body', 44, 'dashed'),
-      tkv(`${p}_totals`, 'body', 46, [
-        ['المجموع الفرعي', '{{doc.subtotalGross}}'],
-        ['إجمالي خصم العروض', '{{doc.offers}}'],
-        ['خصم الأصناف', '{{doc.lineDiscount}}'],
-        ['إجمالي الخصم', '{{doc.discountSigned}}'],
-        ['{{doc.taxLabel}}', '{{doc.taxSigned}}'],
-        ['عدد الأصناف', '{{doc.itemCount}}'],
-        ['طريقة الدفع', '{{doc.payment}}'],
-      ]),
-      text(`${p}_total_box`, 'body', 0, 84, TW, 10, '', { style: 'box' }),
-      text(`${p}_total_l`, 'body', 40, 86, 32, 6, 'الإجمالي', { fontSize: 13, fontWeight: 'bold', align: 'right', direction: 'rtl', color: BLACK }),
-      text(`${p}_total`, 'body', 2, 85.5, 38, 7, '{{doc.total}}', { fontSize: 16, fontWeight: 'bold', align: 'left', color: BLACK }),
-      tt(`${p}_notes`, 'body', 96, 8, 'ملاحظات: {{doc.notes}}', { fontSize: 10.5, align: 'right' }),
-      rule(`${p}_sig_rule`, 'body', 114),
-      tt(`${p}_sig`, 'body', 115, 6, 'توقيع المستلم', { fontSize: 10.5 }),
-      { id: `${p}_qr`, type: 'QR_CODE', zone: 'body', x: 20, y: 123, width: 34, height: 34, props: { data: '{{doc.qr}}' } },
-      tt(`${p}_qr_cap`, 'body', 158, 6, '{{doc.qrCaption}}', { fontSize: 10.5 }),
-      tt(`${p}_qr_pending`, 'body', 164, 6, '{{doc.qrPending}}', { fontSize: 10.5 }),
-      tt(`${p}_stars`, 'body', 171, 6, '* * * * * * * *', { fontSize: 12 }),
-      tt(`${p}_thanks`, 'body', 177, 6, 'شكراً لتعاملكم معنا', { fontSize: 12 }),
-      tt(`${p}_powered`, 'body', 183, 5, 'Powered by 7Software', { fontSize: 10.5, direction: 'ltr' }),
-    ],
+    layout: { ...thermalPage(68), margins: { top: 3.5, right: 3.5, bottom: 4.5, left: 3.5 } },
+    elements: els,
   };
 }
 
+/**
+ * The receipt voucher slip the app printed before the designer, block for block.
+ * It is laid out on 340 dp of paper (4.25 dp per mm), so its sizes are its own:
+ * 30 sp → 20 pt, 22 sp → 14.67 pt, 20 sp → 13.34 pt, 18 sp → 12 pt, 16 sp → 10.67 pt.
+ */
 function thermalReceipt(): Record<string, unknown> {
   const p = 'van_receipt_t';
+  const W = 80 - 6.6; // 14 dp each side
+  const R = { company: 20, title: 14.67, total: 14.67, section: 13.34, row: 12, min: 10.67 };
+  const { els, add, reset } = stack();
+  const row = (id: string, rows: Array<[string, string]>, fontSize = R.row, props: El = {}): El => ({
+    ...rKv(id, rows, { fontSize, rowPadding: 0.94, ...props }), width: W,
+  });
+  const text = (id: string, content: string, fontSize: number, props: El = {}): El => ({ ...rText(id, content, fontSize, props), width: W });
+  const rule = (id: string, thickness: number, props: El = {}): El => ({ ...rRule(id, 'solid', { thickness, ...props }), width: W });
+  const space = (id: string, props: El = {}): El => ({ ...rSpace(id), width: W, props });
+  add('header', { id: `${p}_logo`, type: 'LOGO', x: 0, width: W, props: { fit: 'contain', align: 'center' } }, 35.3);
+  add('header', space(`${p}_s0`), 1.88);
+  add('header', text(`${p}_co`, '{{company.name}}', R.company, { fontWeight: 'extrabold' }), 9);
+  add('header', space(`${p}_s1`), 1.88);
+  add('header', text(`${p}_title`, 'سند قبض', R.title, { fontWeight: 'extrabold', style: 'inverse', padding: 1.18 }), 8);
+  add('header', space(`${p}_s2`), 2.35);
+  add('header', rule(`${p}_heavy`, 0.71), 0.71);
+  reset();
+  add('body', space(`${p}_s3`), 2.35);
+  add('body', row(`${p}_meta`, [
+    ['رقم السند', '{{doc.number}}'],
+    ['التاريخ', '{{doc.dateTime}}'],
+    ['العميل', '{{doc.customer}}'],
+    ['المندوب', '{{doc.salesman}}'],
+    ['طريقة الدفع', '{{doc.methodAr}}'],
+  ]), 32);
+  add('body', space(`${p}_s4`), 2.35);
+  add('body', rule(`${p}_r1`, 0.47), 0.47);
+  add('body', space(`${p}_s5`), 2.35);
+  add('body', row(`${p}_amount`, [['المبلغ', '{{doc.amountAr}}']], R.total, { rowPadding: 0 }), 7);
+  // Cheque particulars — only on a cheque.
+  add('body', space(`${p}_s6`, { showIf: '{{doc.isCheque}}' }), 2.35);
+  add('body', rule(`${p}_heavy2`, 0.71, { showIf: '{{doc.isCheque}}' }), 0.71);
+  add('body', space(`${p}_s7`, { showIf: '{{doc.isCheque}}' }), 1.88);
+  add('body', text(`${p}_cheque_h`, 'بيانات الشيك', R.section, { fontWeight: 'extrabold', align: 'right', showIf: '{{doc.isCheque}}' }), 6);
+  add('body', space(`${p}_s8`, { showIf: '{{doc.isCheque}}' }), 0.94);
+  add('body', row(`${p}_cheque`, [
+    ['البنك', '{{doc.chequeBank}}'],
+    ['رقم الشيك', '{{doc.chequeNumber}}'],
+    ['تاريخ الاستحقاق', '{{doc.chequeDate}}'],
+  ]), 19);
+  add('body', space(`${p}_s9`, { showIf: '{{doc.transferRef}}' }), 1.88);
+  add('body', row(`${p}_transfer`, [['رقم المرجع', '{{doc.transferRef}}']]), 6.5);
+  add('body', space(`${p}_s10`, { showIf: '{{doc.notes}}' }), 1.88);
+  add('body', row(`${p}_notes`, [['ملاحظة', '{{doc.notes}}']]), 6.5);
+  add('body', space(`${p}_s11`), 3.3);
+  add('body', rule(`${p}_r2`, 0.47), 0.47);
+  add('body', space(`${p}_s12`), 2.35);
+  add('body', text(`${p}_thanks`, 'شكراً لتعاملكم معنا', R.min), 5);
   return {
     version: 1,
-    layout: thermalPage(42),
-    elements: [
-      ...thermalHead(p),
-      tt(`${p}_title`, 'header', 33, 8, 'سند قبض', { fontSize: 15 }),
-      rule(`${p}_r1`, 'header', 41),
-      tkv(`${p}_meta`, 'body', 1, [
-        ['رقم السند', '{{doc.number}}'],
-        ['التاريخ', '{{doc.dateTime}}'],
-        ['العميل', '{{doc.customer}}'],
-        ['المندوب', '{{doc.salesman}}'],
-        ['طريقة الدفع', '{{doc.methodAr}}'],
-      ]),
-      rule(`${p}_r2`, 'body', 28, 'dashed'),
-      tt(`${p}_amount_l`, 'body', 30, 6, 'المبلغ', { fontSize: 12 }),
-      tt(`${p}_amount`, 'body', 36, 9, '{{doc.amount}}', { fontSize: 18, direction: 'ltr' }),
-      tt(`${p}_detail_l`, 'body', 47, 6, '{{doc.detailHeadingAr}}', { fontSize: 12 }),
-      tkv(`${p}_detail`, 'body', 53, [
-        ['البنك', '{{doc.chequeBank}}'],
-        ['رقم الشيك', '{{doc.chequeNumber}}'],
-        ['تاريخ الاستحقاق', '{{doc.chequeDate}}'],
-        ['رقم المرجع', '{{doc.transferRef}}'],
-        ['ملاحظة', '{{doc.notes}}'],
-      ]),
-      rule(`${p}_r3`, 'body', 80),
-      tt(`${p}_thanks`, 'body', 82, 6, 'شكراً لتعاملكم معنا', { fontSize: 12 }),
-    ],
+    layout: { ...thermalPage(60), margins: { top: 4.7, right: 3.3, bottom: 4.7, left: 3.3 } },
+    elements: els,
   };
 }
 
@@ -383,12 +474,12 @@ function thermalDeliveryNote(): Record<string, unknown> {
       {
         id: `${p}_lines`, type: 'REPORT_TABLE', zone: 'body', x: 0, y: 0, width: TW, height: 40,
         props: {
-          direction: 'rtl', fontSize: 11, rowLines: 2, thermal: true,
+          style: 'stacked', direction: 'rtl', fontSize: 11, rowLines: 2,
           columns: [
-            { key: 'item', labelAr: 'الصنف', labelEn: 'Item', width: 29, align: 'right' },
-            { key: 'invoiced', labelAr: 'المفوترة', labelEn: 'Invoiced', width: 15, align: 'center' },
-            { key: 'delivered', labelAr: 'المسلّمة', labelEn: 'Delivered', width: 15, align: 'center' },
-            { key: 'difference', labelAr: 'الفرق', labelEn: 'Diff.', width: 15, align: 'center' },
+            { key: 'item', labelAr: 'الصنف', labelEn: 'Item', width: TW, align: 'right' },
+            { key: 'invoiced', labelAr: 'المفوترة', labelEn: 'Invoiced', width: 25, align: 'center' },
+            { key: 'delivered', labelAr: 'المسلّمة', labelEn: 'Delivered', width: 25, align: 'center' },
+            { key: 'difference', labelAr: 'الفرق', labelEn: 'Diff.', width: 24, align: 'center' },
           ],
         },
       },

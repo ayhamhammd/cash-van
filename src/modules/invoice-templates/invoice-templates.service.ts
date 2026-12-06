@@ -52,6 +52,25 @@ export const VAN_FIXED_COPIES: Array<{ documentType: DocumentType; paperSize: Pa
   ...VAN_REPORT_TYPES.map((documentType) => ({ documentType, paperSize: 'A4' as PaperSize })),
 ];
 
+/**
+ * A short fingerprint of a fixed copy, stored on the ready template seeded from
+ * it (`layout.fixedCopy`). Its presence means "untouched since seeding" — the
+ * designer saves only version/layout/elements, so any save drops it — and its
+ * value says which fixed copy it was, so a changed copy can be rolled out.
+ */
+export function fixedCopyMark(layout: Record<string, unknown>): string {
+  const text = JSON.stringify(layout);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** What a seeded ready template is called: the fixed copy's name without "fixed copy". */
+const seededName = (b: BuiltinTemplate) => b.name.replace(' — النسخة الثابتة', '');
+
 const paperLabel = (p: PaperSize) => (p === 'THERMAL_80' ? 'حراري' : p);
 
 const SPECIAL_LABEL_LAYOUTS: Partial<Record<DocumentType, Record<string, unknown>>> = {
@@ -164,7 +183,7 @@ export class InvoiceTemplatesService implements OnModuleInit {
   async onModuleInit(): Promise<void> {
     try {
       const added = await this.seedVanTemplates();
-      if (added) this.log.log(`Seeded ${added} salesman print template(s)`);
+      if (added) this.log.log(`Seeded or refreshed ${added} salesman print template(s)`);
     } catch (err) {
       // Printing still works from the built-in copies; never block startup on this.
       this.log.warn(`Could not seed salesman print templates: ${(err as Error).message}`);
@@ -179,15 +198,29 @@ export class InvoiceTemplatesService implements OnModuleInit {
       let added = 0;
       for (const { documentType, paperSize } of VAN_FIXED_COPIES) {
         const exists = await repo.findOne({ where: { documentType, paperSize, branchId: IsNull() } });
-        if (exists) continue;
         const b = toBuiltin(documentType, paperSize);
+        const mark = fixedCopyMark(b.layout);
+        if (exists) {
+          // Only a ready copy still carrying its mark is ours to refresh. The designer
+          // drops the mark on any save, so anything the office saved is left alone.
+          // Seeded before marks existed: never updated, and still the seeded name.
+          const legacySeed = exists.name === seededName(b) &&
+            exists.createdAt?.getTime?.() === exists.updatedAt?.getTime?.();
+          const seeded = (exists.layout as { fixedCopy?: string } | null)?.fixedCopy ?? (legacySeed ? '' : undefined);
+          if (seeded !== undefined && seeded !== mark) {
+            exists.layout = { ...b.layout, fixedCopy: mark };
+            await repo.save(exists);
+            added++;
+          }
+          continue;
+        }
         await repo.save(repo.create({
-          name: b.name.replace(' — النسخة الثابتة', ''),
+          name: seededName(b),
           documentType,
           paperSize,
           isDefault: true,
           branchId: null,
-          layout: b.layout,
+          layout: { ...b.layout, fixedCopy: mark },
         }));
         added++;
       }

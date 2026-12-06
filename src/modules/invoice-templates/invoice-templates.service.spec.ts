@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { InvoiceTemplatesService, VAN_FIXED_COPIES, assertLayoutShape, toBuiltin } from './invoice-templates.service';
+import { InvoiceTemplatesService, VAN_FIXED_COPIES, assertLayoutShape, fixedCopyMark, toBuiltin } from './invoice-templates.service';
 import { VAN_REPORT_LAYOUTS, VAN_REPORT_TYPES } from './van-report-layouts';
 import { VAN_DOCUMENT_LAYOUTS, VAN_DOCUMENT_THERMAL_LAYOUTS, VAN_DOCUMENT_TYPES } from './van-document-layouts';
 
@@ -159,21 +159,40 @@ describe('InvoiceTemplatesService', () => {
       }
     });
 
-    it('seeds only the copies that are missing, as global defaults', async () => {
-      const existing = [{ documentType: 'VAN_SALE_INVOICE', paperSize: 'A4', branchId: null }];
+    function seedRig(rows: Array<Record<string, unknown>>) {
       const saved: Array<Record<string, unknown>> = [];
       const repo = {
         findOne: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
-          existing.find((r) => r.documentType === where.documentType && r.paperSize === where.paperSize) ?? null),
+          rows.find((r) => r.documentType === where.documentType && r.paperSize === where.paperSize) ?? null),
         create: jest.fn((x: Record<string, unknown>) => x),
         save: jest.fn(async (x: Record<string, unknown>) => { saved.push(x); return x; }),
       };
       const em = { query: jest.fn(), getRepository: () => repo };
       const svc = new InvoiceTemplatesService({ manager: { transaction: (cb: (e: unknown) => unknown) => cb(em) } } as never);
+      return { svc, saved };
+    }
+
+    it('seeds only the copies that are missing, marked as untouched', async () => {
+      // Saved by the office (no mark): left exactly as it is.
+      const edited = { documentType: 'VAN_SALE_INVOICE', paperSize: 'A4', layout: { elements: [], layout: {} } };
+      const { svc, saved } = seedRig([edited]);
       expect(await svc.seedVanTemplates()).toBe(VAN_FIXED_COPIES.length - 1);
       expect(saved.every((r) => r.isDefault === true && r.branchId === null)).toBe(true);
-      expect(saved.some((r) => r.documentType === 'VAN_SALE_INVOICE' && r.paperSize === 'A4')).toBe(false);
-      expect(saved.some((r) => r.documentType === 'VAN_SALE_INVOICE' && r.paperSize === 'THERMAL_80')).toBe(true);
+      expect(saved.every((r) => typeof (r.layout as { fixedCopy?: string }).fixedCopy === 'string')).toBe(true);
+      expect(saved).not.toContain(edited);
+    });
+
+    it('rolls a changed fixed copy out to untouched templates only', async () => {
+      const rows = VAN_FIXED_COPIES.map(({ documentType, paperSize }) => {
+        const layout = toBuiltin(documentType, paperSize).layout;
+        return { documentType, paperSize, layout: { ...layout, fixedCopy: fixedCopyMark(layout) } };
+      });
+      rows[0].layout = { ...rows[0].layout, fixedCopy: 'stale' }; // an older fixed copy, untouched
+      delete (rows[1].layout as { fixedCopy?: string }).fixedCopy; // saved by the office
+      const { svc, saved } = seedRig(rows);
+      expect(await svc.seedVanTemplates()).toBe(1);
+      expect(saved).toEqual([rows[0]]);
+      expect((rows[0].layout as { fixedCopy: string }).fixedCopy).not.toBe('stale');
     });
 
     it('resolves the roll and the sheet separately', async () => {
