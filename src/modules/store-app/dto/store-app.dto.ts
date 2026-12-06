@@ -1,0 +1,171 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsDateString,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+
+import { STORE_ORDER_STATUSES, StoreOrderStatus } from '../store-order-mapping';
+
+/** One line of a store order (docs/SPEC-store-app.md §4). */
+export class StoreOrderLineDto {
+  @ApiProperty({ description: 'ERP SKU id (the store variant’s erpSkuId)' })
+  @IsString()
+  @MaxLength(100)
+  erpSkuId!: string;
+
+  @ApiProperty({ description: 'ERP SKU code' })
+  @IsString()
+  @MaxLength(100)
+  skuCode!: string;
+
+  @ApiProperty()
+  @IsString()
+  @MaxLength(300)
+  name!: string;
+
+  @ApiProperty({ description: 'Quantity in the SKU’s own unit' })
+  @IsNumber()
+  @Min(0.001)
+  @Max(1_000_000)
+  quantity!: number;
+
+  @ApiProperty({ description: 'ERP list price of one unit, JOD major' })
+  @IsNumber()
+  @Min(0)
+  unitPrice!: number;
+
+  @ApiPropertyOptional({ description: 'Whole-line discount, JOD major' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  discount?: number;
+}
+
+export class CreateStoreOrderDto {
+  @ApiProperty({ description: 'The store’s order id — idempotency key' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  storeOrderId!: string;
+
+  @ApiProperty({ description: 'The number the customer sees' })
+  @IsString()
+  @MaxLength(50)
+  storeOrderNumber!: string;
+
+  @ApiProperty({ description: 'VanFlow customer number the app account is linked to' })
+  @IsString()
+  @MaxLength(100)
+  customerNumber!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string;
+
+  @ApiPropertyOptional({ description: 'Delivery address, one line' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @ApiPropertyOptional({ description: 'Order total the customer saw, JOD major' })
+  @IsOptional()
+  @IsNumber()
+  total?: number;
+
+  @ApiProperty({ type: [StoreOrderLineDto] })
+  @ValidateNested({ each: true })
+  @Type(() => StoreOrderLineDto)
+  @ArrayMinSize(1)
+  @ArrayMaxSize(300)
+  lines!: StoreOrderLineDto[];
+}
+
+export class SetStoreSalesmanDto {
+  @ApiProperty({ description: 'The salesman code from GET /integration/store/salesmen' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  salesmanCode!: string;
+}
+
+export class CancelStoreOrderDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class ActivateStoreAppDto {
+  @ApiProperty({ description: 'The phone the customer signs in with' })
+  @IsString()
+  @MinLength(6)
+  @MaxLength(30)
+  phone!: string;
+
+  @ApiPropertyOptional({ description: 'Leave empty and the store generates one (shown once)' })
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(128)
+  password?: string;
+}
+
+export class ListStoreOrdersQuery {
+  @ApiPropertyOptional({ enum: STORE_ORDER_STATUSES })
+  @IsOptional()
+  @IsIn(STORE_ORDER_STATUSES)
+  status?: StoreOrderStatus;
+
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  repId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  from?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString()
+  to?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}

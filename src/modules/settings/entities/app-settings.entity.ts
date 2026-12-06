@@ -115,6 +115,28 @@ export class AppSettings {
   @Column({ name: 'item_targets_enabled', type: 'boolean', default: false })
   itemTargetsEnabled!: boolean;
 
+  /**
+   * The customers' store app (7StorePlace) is connected (Program features,
+   * docs/SPEC-store-app.md). Off: the store's calls are refused and the
+   * dashboard hides activation and store orders; nothing stored is lost.
+   */
+  @Column({ name: 'store_app_enabled', type: 'boolean', default: false })
+  storeAppEnabled!: boolean;
+
+  /** The store backend's origin, e.g. https://api.store.example.com — VanFlow calls it to activate customers. */
+  @Column({ name: 'store_base_url', type: 'text', nullable: true })
+  storeBaseUrl?: string | null;
+
+  /**
+   * The key both sides put on every call between them. Sealed, not hashed:
+   * VanFlow checks the store's calls with it AND sends it on its own.
+   */
+  @Column({ name: 'store_key_encrypted', type: 'text', nullable: true, select: false })
+  storeKeyEncrypted?: string | null;
+
+  @Column({ name: 'store_key_last4', type: 'text', nullable: true })
+  storeKeyLast4?: string | null;
+
   @Column({ name: 'delivery_increase_requests', type: 'boolean', default: false })
   deliveryIncreaseRequests!: boolean;
 

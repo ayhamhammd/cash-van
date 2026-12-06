@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
 
+import { randomBytes } from 'crypto';
+
 import { AppSettings, LocationMode, TaxCalcMethod } from './entities/app-settings.entity';
 import { UpdateAppSettingsDto } from './dto/update-settings.dto';
 import { UpdateAccountingDto } from './dto/update-accounting.dto';
@@ -34,6 +36,7 @@ const PROGRAM_FEATURE_KEYS = [
   'deliveryIncreaseRequests',
   'deliveryProofRequired',
   'itemTargetsEnabled',
+  'storeAppEnabled',
   'targetsIncludeTax',
   'targetsSalesIncludeCash',
 ] as const;
@@ -63,6 +66,8 @@ export interface AppSettingsView {
   deliveryEnabled: boolean;
   /** Item targets per salesman on the targets page. */
   itemTargetsEnabled: boolean;
+  /** The customers' store app is connected (docs/SPEC-store-app.md). */
+  storeAppEnabled: boolean;
   /** Delivery reps may record increase requests (SPEC-delivery-rep §3.2). */
   deliveryIncreaseRequests: boolean;
   /** A delivery needs photo + signature proof. */
@@ -228,6 +233,57 @@ export class SettingsService {
       select: { id: true, itemTargetsEnabled: true },
     });
     return row?.itemTargetsEnabled === true;
+  }
+
+  /** The customers' store app is connected (Program features, docs/SPEC-store-app.md). */
+  async storeAppEnabled(): Promise<boolean> {
+    const row = await this.repo.findOne({
+      where: { id: 1 },
+      select: { id: true, storeAppEnabled: true },
+    });
+    return row?.storeAppEnabled === true;
+  }
+
+  /** The store connection as the settings screen shows it: never the key itself. */
+  async getStoreApp(): Promise<StoreAppView> {
+    const row = await this.requireRow();
+    return storeAppView(row);
+  }
+
+  /**
+   * Set the store's address and/or issue a new shared key. The key is shown
+   * ONCE, in this response, to be pasted into the store's settings; afterwards
+   * only its last four characters are.
+   */
+  async updateStoreApp(dto: { baseUrl?: string; enabled?: boolean; newKey?: boolean }): Promise<StoreAppView & { key?: string }> {
+    const row = await this.requireRow();
+    if (dto.baseUrl !== undefined) {
+      row.storeBaseUrl = dto.baseUrl.trim().replace(/\/+$/, '') || null;
+    }
+    if (dto.enabled !== undefined) row.storeAppEnabled = dto.enabled;
+    let key: string | undefined;
+    if (dto.newKey) {
+      key = `vfs_${randomBytes(24).toString('base64url')}`;
+      row.storeKeyEncrypted = encryptSecret(key);
+      row.storeKeyLast4 = key.slice(-4);
+    }
+    row.updatedBy = this.userCtx.getUserId();
+    await this.repo.save(row);
+    return key ? { ...storeAppView(row), key } : storeAppView(row);
+  }
+
+  /** Internal: the store connection with its key opened, for the integration guard and the store client. */
+  async getStoreConfig(): Promise<{ enabled: boolean; baseUrl: string | null; key: string | null }> {
+    const row = await this.repo
+      .createQueryBuilder('s')
+      .addSelect('s.storeKeyEncrypted')
+      .where('s.id = 1')
+      .getOne();
+    return {
+      enabled: row?.storeAppEnabled === true,
+      baseUrl: row?.storeBaseUrl ?? null,
+      key: readStoredSecret(row?.storeKeyEncrypted, 'store app key'),
+    };
   }
 
   /** Delivery & collection master switch (Program features). */
@@ -424,6 +480,7 @@ export class SettingsService {
     hasDeliveryReps: boolean;
     deliveryEnabled: boolean;
     itemTargetsEnabled: boolean;
+    storeAppEnabled: boolean;
     deliveryIncreaseRequests: boolean;
     deliveryProofRequired: boolean;
   }> {
@@ -458,6 +515,8 @@ export class SettingsService {
       deliveryProofRequired: row.deliveryProofRequired,
       // Item targets: the app and non-admin dashboards read it here.
       itemTargetsEnabled: row.itemTargetsEnabled,
+      // Store app: non-admin dashboards show activation and store orders on it.
+      storeAppEnabled: row.storeAppEnabled,
     };
   }
 
@@ -581,6 +640,7 @@ export class SettingsService {
       deliveryIncreaseRequests: row.deliveryIncreaseRequests,
       deliveryProofRequired: row.deliveryProofRequired,
       itemTargetsEnabled: row.itemTargetsEnabled,
+      storeAppEnabled: row.storeAppEnabled,
       locationMode: row.locationMode,
       targetsIncludeTax: row.targetsIncludeTax,
       targetsSalesIncludeCash: row.targetsSalesIncludeCash,
@@ -888,4 +948,20 @@ function deepDiff(base: Record<string, unknown>, value: Record<string, unknown>)
     }
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+export interface StoreAppView {
+  enabled: boolean;
+  baseUrl: string | null;
+  keyLast4: string | null;
+  isConfigured: boolean;
+}
+
+function storeAppView(row: AppSettings): StoreAppView {
+  return {
+    enabled: row.storeAppEnabled === true,
+    baseUrl: row.storeBaseUrl ?? null,
+    keyLast4: row.storeKeyLast4 ?? null,
+    isConfigured: !!row.storeBaseUrl && !!row.storeKeyLast4,
+  };
 }

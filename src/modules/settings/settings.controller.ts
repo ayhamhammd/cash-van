@@ -26,6 +26,7 @@ import { UpdateAppSettingsDto } from './dto/update-settings.dto';
 import { UpdateAccountingDto } from './dto/update-accounting.dto';
 import { UpdateJoFotaraDto } from './dto/update-jofotara.dto';
 import { UpdateErpDto } from './dto/update-erp.dto';
+import { UpdateStoreAppDto } from './dto/update-store-app.dto';
 import { UpdateAiDto } from './dto/update-ai.dto';
 import { UpdateMapsDto } from './dto/update-maps.dto';
 import { SetTobaccoTaxDto } from './dto/set-tobacco-tax.dto';
@@ -154,6 +155,27 @@ export class SettingsController {
   @ApiOkResponse({ description: 'ERP settings (key masked)' })
   updateErp(@Body() dto: UpdateErpDto) {
     return this.settings.updateErp(dto);
+  }
+
+  @Get('store-app')
+  @ApiOperation({
+    summary: "The customers' store app connection",
+    description: 'Switch, store backend address and the last four characters of the shared key (docs/SPEC-store-app.md). Admin only.',
+  })
+  @ApiOkResponse({ description: '{ enabled, baseUrl, keyLast4, isConfigured }' })
+  getStoreApp() {
+    return this.settings.getStoreApp();
+  }
+
+  @Patch('store-app')
+  @ApiOperation({
+    summary: "Configure the customers' store app connection",
+    description:
+      'Set the store backend address, the switch, and/or issue a new shared key. A new key is returned ONCE in this response; paste it into the store. Admin only.',
+  })
+  @ApiOkResponse({ description: '{ enabled, baseUrl, keyLast4, isConfigured, key? }' })
+  updateStoreApp(@Body() dto: UpdateStoreAppDto) {
+    return this.settings.updateStoreApp(dto);
   }
 
   @Post('erp/test')

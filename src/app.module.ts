@@ -63,6 +63,7 @@ import { SegmentsModule } from './modules/segments/segments.module';
 import { AreasModule } from './modules/areas/areas.module';
 import { LocationTreeModule } from './modules/locations/locations.module';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module';
+import { StoreAppModule } from './modules/store-app/store-app.module';
 
 @Module({
   imports: [
@@ -136,6 +137,7 @@ import { DeliveriesModule } from './modules/deliveries/deliveries.module';
     AreasModule,
     LocationTreeModule,
     DeliveriesModule,
+    StoreAppModule,
   ],
   controllers: [HealthController],
   providers: [

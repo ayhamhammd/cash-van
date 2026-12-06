@@ -1,0 +1,472 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
+
+import { Customer } from '../customers/entities/customer.entity';
+import { CustomersService } from '../customers/customers.service';
+import { ErpIdMap } from '../erp-sync/entities/erp-id-map.entity';
+import { ItemCart } from '../items/entities/item-cart.entity';
+import { NotificationsService } from '../notifications/notifications.service';
+import { Rep } from '../reps/entities/rep.entity';
+import { SettingsService } from '../settings/settings.service';
+import { ItemUnit } from '../units/entities/item-unit.entity';
+import { User } from '../users/entities/user.entity';
+import { VoucherHeader } from '../vouchers/entities/voucher-header.entity';
+import { VouchersService } from '../vouchers/vouchers.service';
+import { CreateVoucherDto } from '../vouchers/dto/create-voucher.dto';
+import { StoreOrder } from './entities/store-order.entity';
+import { StoreClient } from './store-client';
+import {
+  ResolvedSku,
+  STORE_ORDER_STATUS_SQL,
+  StoreOrderLineIn,
+  StoreOrderStatus,
+  storeOrderStatus,
+  toVoucherLine,
+} from './store-order-mapping';
+
+/** A salesman as the store app shows him. */
+export interface StoreSalesman {
+  code: string;
+  name: string;
+  nameEn: string | null;
+  phone: string | null;
+}
+
+export interface CreateStoreOrderInput {
+  storeOrderId: string;
+  storeOrderNumber: string;
+  customerNumber: string;
+  note?: string | null;
+  address?: string | null;
+  total?: number;
+  lines: StoreOrderLineIn[];
+}
+
+export interface StoreOrderListQuery {
+  status?: StoreOrderStatus;
+  repId?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * The customers' store app, seen from VanFlow (docs/SPEC-store-app.md):
+ *
+ * - the office switches a customer on for the app (activate / deactivate);
+ * - the app lists the salesmen and the customer picks his own — the same
+ *   reassignment the office does, so both vans and the ERP follow;
+ * - the customer's orders arrive as draft ORDER vouchers for that salesman,
+ *   with the store's prices, and his phone and the office are told;
+ * - the store reads each order's status back from here.
+ */
+@Injectable()
+export class StoreAppService {
+  private readonly logger = new Logger(StoreAppService.name);
+
+  constructor(
+    private readonly dataSource: DataSource,
+    @InjectRepository(StoreOrder) private readonly orders: Repository<StoreOrder>,
+    @InjectRepository(Customer) private readonly customers: Repository<Customer>,
+    @InjectRepository(Rep) private readonly reps: Repository<Rep>,
+    private readonly customersService: CustomersService,
+    private readonly vouchers: VouchersService,
+    private readonly notifications: NotificationsService,
+    private readonly settings: SettingsService,
+    private readonly store: StoreClient,
+    private readonly events: EventEmitter2,
+  ) {}
+
+  // ── Feature switch ────────────────────────────────────────────────────────
+
+  /** Dashboard routes answer only while the store app is switched on. */
+  async requireEnabled(): Promise<void> {
+    if (!(await this.settings.storeAppEnabled())) {
+      throw new ForbiddenException({ code: 'FEATURE_DISABLED', message: 'The store app is switched off.' });
+    }
+  }
+
+  // ── Salesmen ──────────────────────────────────────────────────────────────
+
+  /**
+   * Who a customer may pick: active, not frozen, a selling rep (not delivery
+   * only), with a code — the code is how the ERP and the store name him — and
+   * a login, because an order has to belong to someone who can open it.
+   */
+  async salesmen(): Promise<StoreSalesman[]> {
+    const rows = await this.reps.find({
+      where: { isActive: true, isFrozen: false, kind: In(['SALES', 'BOTH']), code: Not(IsNull()), userId: Not(IsNull()) },
+      order: { nameAr: 'ASC' },
+    });
+    return rows.filter((r) => !!r.code?.trim()).map(toSalesman);
+  }
+
+  private async salesmanByCode(code: string): Promise<Rep> {
+    const rep = await this.reps.findOne({ where: { code: code.trim() } });
+    if (!rep || !rep.isActive || rep.isFrozen || rep.kind === 'DELIVERY' || !rep.userId) {
+      throw new NotFoundException({ code: 'SALESMAN_NOT_FOUND', message: `No salesman ${code} can take customers.` });
+    }
+    return rep;
+  }
+
+  // ── Customers ─────────────────────────────────────────────────────────────
+
+  private async activeCustomer(customerNumber: string): Promise<Customer> {
+    const c = await this.customers.findOne({ where: { customerNumber } });
+    if (!c || !c.storeAppActivatedAt) {
+      throw new NotFoundException({ code: 'CUSTOMER_NOT_ON_APP', message: `Customer ${customerNumber} is not on the store app.` });
+    }
+    return c;
+  }
+
+  /** What the app shows on the customer's "my salesman" screen. */
+  async customerInfo(customerNumber: string): Promise<{
+    customerNumber: string;
+    name: string;
+    salesman: StoreSalesman | null;
+  }> {
+    const c = await this.activeCustomer(customerNumber);
+    const rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+    return { customerNumber: c.customerNumber, name: c.nameAr || c.customerName, salesman: rep?.code ? toSalesman(rep) : null };
+  }
+
+  /** The customer picked his salesman in the app: the office's reassignment, so both vans and the ERP follow. */
+  async setCustomerSalesman(customerNumber: string, code: string): Promise<{ salesman: StoreSalesman }> {
+    const c = await this.activeCustomer(customerNumber);
+    const rep = await this.salesmanByCode(code);
+    if (c.repId !== rep.id) {
+      await this.customersService.reassign(c.id, rep.id);
+      await this.notifications.notifyUser(rep.userId!, {
+        kind: 'store-app.customer-picked',
+        titleAr: 'عميل اختارك مندوباً له',
+        titleEn: 'A customer chose you as their salesman',
+        bodyAr: `${c.nameAr || c.customerName} · ${c.customerNumber} (من تطبيق المتجر)`,
+        bodyEn: `${c.nameEn || c.customerName} · ${c.customerNumber} (from the store app)`,
+        refType: 'customer',
+        refId: c.id,
+      });
+    }
+    return { salesman: toSalesman(rep) };
+  }
+
+  /**
+   * Switch a customer on for the store app: the store creates (or updates) the
+   * app account on the same ERP customer — never a new WEB- one — and VanFlow
+   * remembers it. Returns the password the store generated, once.
+   */
+  async activate(customerId: string, input: { phone: string; password?: string }): Promise<{
+    activatedAt: Date;
+    phone: string;
+    temporaryPassword: string | null;
+    created: boolean;
+  }> {
+    await this.requireEnabled();
+    const c = await this.customers.findOne({ where: { id: customerId } });
+    if (!c) throw new NotFoundException('Customer not found');
+    const phone = input.phone.trim();
+    if (!phone) throw new BadRequestException({ code: 'PHONE_REQUIRED', message: 'The app account needs a phone number.' });
+    const map = await this.dataSource
+      .getRepository(ErpIdMap)
+      .findOne({ where: { entity: 'customer', localId: c.customerNumber } });
+    const rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+    const res = await this.store.activate({
+      customerNumber: c.customerNumber,
+      erpCustomerId: map?.erpId ?? null,
+      erpCustomerCode: map?.erpCode ?? c.customerNumber,
+      name: c.nameAr || c.customerName,
+      phone,
+      password: input.password?.trim() || undefined,
+      salesman: rep?.code ? { code: rep.code, name: rep.nameAr, phone: rep.phone ?? null } : null,
+    });
+    const activatedAt = c.storeAppActivatedAt ?? new Date();
+    await this.customers.update({ id: c.id }, { storeAppActivatedAt: activatedAt, storeAppPhone: phone });
+    return { activatedAt, phone, temporaryPassword: res.temporaryPassword ?? null, created: res.created };
+  }
+
+  async deactivate(customerId: string): Promise<{ ok: true }> {
+    await this.requireEnabled();
+    const c = await this.customers.findOne({ where: { id: customerId } });
+    if (!c) throw new NotFoundException('Customer not found');
+    await this.store.deactivate(c.customerNumber);
+    await this.customers.update({ id: c.id }, { storeAppActivatedAt: null });
+    return { ok: true };
+  }
+
+  // ── Orders from the store ────────────────────────────────────────────────
+
+  /**
+   * A store order becomes a draft ORDER voucher owned by the customer's
+   * salesman. Idempotent on the store's order id: a retried forward returns
+   * the order it already made.
+   */
+  async createOrder(input: CreateStoreOrderInput): Promise<{ storeOrderId: string; voucherNumber: string | null; status: StoreOrderStatus }> {
+    const existing = await this.orders.findOne({ where: { storeOrderId: input.storeOrderId } });
+    if (existing) return this.statusOf(existing);
+
+    const c = await this.activeCustomer(input.customerNumber);
+    const rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+    if (!rep?.userId) {
+      throw new ConflictException({ code: 'NO_SALESMAN', message: 'The customer has no salesman yet — pick one in the app first.' });
+    }
+    const owner = await this.dataSource.getRepository(User).findOne({ where: { id: rep.userId } });
+    if (!owner) throw new ConflictException({ code: 'NO_SALESMAN', message: 'The salesman has no login.' });
+    if (!input.lines.length) throw new BadRequestException({ code: 'EMPTY_ORDER', message: 'The order has no lines.' });
+
+    // Every line draws on the salesman's van, like the orders he takes himself:
+    // posting it reserves the stock there, and the voucher is numbered by it.
+    const van: Array<{ wh_number: string }> = await this.dataSource.query(
+      `SELECT w.wh_number FROM warehouses w WHERE w.id = $1 LIMIT 1`,
+      [rep.vanId ?? null],
+    );
+    const storeNumber = van[0]?.wh_number ?? rep.code ?? undefined;
+    const lines = [];
+    for (const l of input.lines) {
+      lines.push({ ...toVoucherLine(l, await this.resolveSku(l)), storeNumber });
+    }
+
+    const note = [`طلب تطبيق المتجر رقم ${input.storeOrderNumber}`, input.note?.trim(), input.address?.trim()]
+      .filter(Boolean)
+      .join(' — ')
+      .slice(0, 2000);
+
+    const dto: CreateVoucherDto = {
+      transKind: 'ORDER',
+      userCode: owner.userNumber,
+      customerNumber: c.customerNumber,
+      notes: note,
+      isPosted: false,
+      transactions: lines,
+    };
+    const voucher = await this.vouchers.create(dto, { fromStore: true });
+
+    const row = await this.orders.save(
+      this.orders.create({
+        storeOrderId: input.storeOrderId,
+        storeOrderNumber: input.storeOrderNumber,
+        customerNumber: c.customerNumber,
+        repId: rep.id,
+        voucherId: voucher.id,
+        voucherNumber: voucher.voucherNumber,
+        total: (Number(input.total) || 0).toFixed(3),
+        customerNote: input.note?.trim() || null,
+        address: input.address?.trim() || null,
+        lines: input.lines,
+      }),
+    );
+
+    const who = c.nameAr || c.customerName;
+    const notice = {
+      kind: 'store-order.created',
+      titleAr: 'طلب جديد من تطبيق المتجر',
+      titleEn: 'New order from the store app',
+      bodyAr: `${who} · طلب ${input.storeOrderNumber}`,
+      bodyEn: `${c.nameEn || c.customerName} · order ${input.storeOrderNumber}`,
+      refType: 'store-order',
+      refId: row.id,
+    };
+    await this.notifications.notifyUser(rep.userId, notice).catch((e) => this.logger.warn(`notify rep: ${String(e)}`));
+    await this.notifications.notifyManagers(notice, rep.userId).catch((e) => this.logger.warn(`notify managers: ${String(e)}`));
+    this.events.emit('store-order.created', {
+      id: row.id,
+      repId: rep.id,
+      repName: rep.nameAr,
+      customerName: who,
+      storeOrderNumber: input.storeOrderNumber,
+      voucherNumber: voucher.voucherNumber,
+    });
+    return { storeOrderId: row.storeOrderId, voucherNumber: voucher.voucherNumber, status: 'RECEIVED' };
+  }
+
+  /** The store line's ERP SKU → VanFlow item, and its unit row when it is not the base SKU. */
+  private async resolveSku(l: StoreOrderLineIn): Promise<ResolvedSku> {
+    const idmap = this.dataSource.getRepository(ErpIdMap);
+    const map =
+      (await idmap.findOne({ where: { entity: 'item', erpId: String(l.erpSkuId) } })) ??
+      (l.skuCode ? await idmap.findOne({ where: { entity: 'item', erpCode: l.skuCode } }) : null);
+    const itemNumber = map?.localId ?? null;
+    const item = itemNumber
+      ? await this.dataSource.getRepository(ItemCart).findOne({ where: { itemNumber } })
+      : null;
+    if (!item) {
+      throw new BadRequestException({
+        code: 'UNKNOWN_ITEM',
+        message: `Item ${l.skuCode || l.erpSkuId} (${l.name}) is not in VanFlow yet.`,
+        skuCode: l.skuCode,
+      });
+    }
+    const resolved: ResolvedSku = { itemNumber: item.itemNumber, itemName: item.name };
+    // The base SKU's code IS the item number; any other SKU of the product is one of its units.
+    if (l.skuCode && l.skuCode !== item.itemNumber) {
+      const iu = await this.dataSource
+        .getRepository(ItemUnit)
+        .findOne({ where: { itemId: item.id, erpSkuCode: l.skuCode }, relations: { unit: true } });
+      if (iu) {
+        resolved.itemUnitId = iu.id;
+        resolved.unitCode = iu.unit?.code ?? null;
+        resolved.unitName = iu.unit?.nameAr ?? null;
+        resolved.unitBaseQty = iu.qty;
+      }
+    }
+    return resolved;
+  }
+
+  private async statusOf(o: StoreOrder): Promise<{ storeOrderId: string; voucherNumber: string | null; status: StoreOrderStatus }> {
+    const v = o.voucherId
+      ? await this.dataSource.getRepository(VoucherHeader).findOne({ where: { id: o.voucherId }, withDeleted: true })
+      : null;
+    return { storeOrderId: o.storeOrderId, voucherNumber: o.voucherNumber ?? null, status: storeOrderStatus({ cancelledAt: o.cancelledAt, voucher: v }) };
+  }
+
+  /** Statuses of many store orders at once (the store polls its open ones). */
+  async statuses(storeOrderIds: string[]): Promise<{
+    items: Array<{ storeOrderId: string; voucherNumber: string | null; status: StoreOrderStatus; reason: string | null; salesman: StoreSalesman | null }>;
+  }> {
+    const ids = [...new Set(storeOrderIds.map((s) => s.trim()).filter(Boolean))].slice(0, 200);
+    if (!ids.length) return { items: [] };
+    const rows: Array<{ store_order_id: string; voucher_number: string | null; status: StoreOrderStatus; cancel_reason: string | null; rep_id: string | null }> =
+      await this.dataSource.query(
+        `SELECT so.store_order_id, so.voucher_number, so.cancel_reason, so.rep_id, ${STORE_ORDER_STATUS_SQL} AS status
+           FROM store_orders so
+           LEFT JOIN voucher_headers vh ON vh.id = so.voucher_id
+          WHERE so.store_order_id = ANY($1)`,
+        [ids],
+      );
+    const repIds = [...new Set(rows.map((r) => r.rep_id).filter((x): x is string => !!x))];
+    const reps = repIds.length ? await this.reps.find({ where: { id: In(repIds) } }) : [];
+    const byId = new Map(reps.map((r) => [r.id, r]));
+    return {
+      items: rows.map((r) => {
+        const rep = r.rep_id ? byId.get(r.rep_id) : undefined;
+        return {
+          storeOrderId: r.store_order_id,
+          voucherNumber: r.voucher_number,
+          status: r.status,
+          reason: r.cancel_reason,
+          salesman: rep?.code ? toSalesman(rep) : null,
+        };
+      }),
+    };
+  }
+
+  /**
+   * Cancel a store order while nobody has confirmed it — by the customer from
+   * the app, or by the office. Its draft voucher is deleted so it does not
+   * linger in Operations. A confirmed order is a posted voucher with stock
+   * reserved on the van; it is cancelled in Operations, not from here.
+   */
+  async cancel(storeOrderId: string, by: 'customer' | string, reason?: string | null): Promise<{ status: StoreOrderStatus }> {
+    const o = await this.orders.findOne({ where: { storeOrderId } });
+    if (!o) throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    const now = await this.statusOf(o);
+    if (now.status === 'CANCELLED') return { status: 'CANCELLED' };
+    if (now.status !== 'RECEIVED') {
+      throw new ConflictException({
+        code: 'ORDER_ALREADY_CONFIRMED',
+        message: 'The salesman already confirmed this order; ask him to cancel it.',
+        status: now.status,
+      });
+    }
+    if (o.voucherId) await this.vouchers.remove(o.voucherId);
+    await this.orders.update({ id: o.id }, { cancelledAt: new Date(), cancelledBy: by, cancelReason: reason?.trim() || null });
+    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'CANCELLED' });
+    return { status: 'CANCELLED' };
+  }
+
+  // ── Dashboard ─────────────────────────────────────────────────────────────
+
+  async list(query: StoreOrderListQuery, visibleRepIds: string[] | null): Promise<{
+    items: Array<Record<string, unknown>>;
+    total: number;
+    counts: Record<StoreOrderStatus, number>;
+  }> {
+    await this.requireEnabled();
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (sql: string, v: unknown) => {
+      params.push(v);
+      where.push(sql.replace('$?', `$${params.length}`));
+    };
+    if (visibleRepIds) add('so.rep_id = ANY($?)', visibleRepIds);
+    if (query.repId) add('so.rep_id = $?', query.repId);
+    if (query.from) add('so.created_at >= $?::date', query.from);
+    if (query.to) add(`so.created_at < ($?::date + interval '1 day')`, query.to);
+    if (query.q?.trim()) {
+      params.push(`%${query.q.trim()}%`);
+      const p = `$${params.length}`;
+      where.push(
+        `(so.store_order_number ILIKE ${p} OR so.customer_number ILIKE ${p} OR c.customer_name ILIKE ${p} OR c.name_ar ILIKE ${p} OR so.voucher_number ILIKE ${p})`,
+      );
+    }
+    const base = `FROM store_orders so
+      LEFT JOIN voucher_headers vh ON vh.id = so.voucher_id
+      LEFT JOIN customers c ON c.customer_number = so.customer_number
+      LEFT JOIN reps r ON r.id = so.rep_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
+
+    const countRows: Array<{ status: StoreOrderStatus; n: string }> = await this.dataSource.query(
+      `SELECT ${STORE_ORDER_STATUS_SQL} AS status, count(*) AS n ${base} GROUP BY 1`,
+      params,
+    );
+    const counts: Record<StoreOrderStatus, number> = { RECEIVED: 0, CONFIRMED: 0, DELIVERED: 0, CANCELLED: 0 };
+    for (const r of countRows) counts[r.status] = Number(r.n);
+
+    const statusFilter = query.status ? `WHERE x.status = $${params.length + 1}` : '';
+    const listParams = query.status ? [...params, query.status] : [...params];
+    const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 200);
+    const offset = Math.max(Number(query.offset) || 0, 0);
+    const items: Array<Record<string, unknown>> = await this.dataSource.query(
+      `SELECT * FROM (
+         SELECT so.id, so.store_order_id AS "storeOrderId", so.store_order_number AS "storeOrderNumber",
+                so.customer_number AS "customerNumber", COALESCE(c.name_ar, c.customer_name) AS "customerName",
+                c.id AS "customerId", so.rep_id AS "repId", r.name_ar AS "repName", r.code AS "repCode",
+                so.voucher_id AS "voucherId", so.voucher_number AS "voucherNumber", so.total,
+                vh.net_total AS "voucherTotal", so.customer_note AS "customerNote", so.address,
+                jsonb_array_length(so.lines) AS "lineCount", so.cancel_reason AS "cancelReason",
+                so.cancelled_by AS "cancelledBy", so.cancelled_at AS "cancelledAt", so.created_at AS "createdAt",
+                ${STORE_ORDER_STATUS_SQL} AS status
+           ${base}
+       ) x ${statusFilter}
+       ORDER BY x."createdAt" DESC
+       LIMIT ${limit} OFFSET ${offset}`,
+      listParams,
+    );
+    const total = query.status ? counts[query.status] : Object.values(counts).reduce((a, b) => a + b, 0);
+    return { items, total, counts };
+  }
+
+  /** The office or the salesman confirms: the draft ORDER is posted (stock reserved on his van, sent to the ERP). */
+  async confirm(id: string): Promise<{ status: StoreOrderStatus }> {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o) throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    const now = await this.statusOf(o);
+    if (now.status !== 'RECEIVED') {
+      throw new ConflictException({ code: 'ORDER_NOT_WAITING', message: `This order is already ${now.status.toLowerCase()}.`, status: now.status });
+    }
+    await this.vouchers.post(o.voucherId!);
+    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'CONFIRMED' });
+    return { status: 'CONFIRMED' };
+  }
+
+  async cancelFromOffice(id: string, userId: string | null, reason?: string | null): Promise<{ status: StoreOrderStatus }> {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o) throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    return this.cancel(o.storeOrderId, userId ?? 'office', reason);
+  }
+}
+
+function toSalesman(r: Rep): StoreSalesman {
+  return { code: r.code!.trim(), name: r.nameAr, nameEn: r.nameEn ?? null, phone: r.phone ?? null };
+}

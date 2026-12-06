@@ -330,10 +330,14 @@ export class VouchersService implements OnModuleInit {
    * @param opts.completedOffline a sale the handset already completed offline
    *   (sync intake). Not refused for a Visa permission removed since — the sync
    *   service tells the managers instead.
+   * @param opts.fromStore an order the customer placed in the store app
+   *   (docs/SPEC-store-app.md). It keeps the store's prices and discounts —
+   *   VanFlow's offers are not applied a second time — and it is not a visit:
+   *   nobody called on the customer.
    */
   async create(
     dto: CreateVoucherDto,
-    opts: { allowOverCreditLimit?: boolean; completedOffline?: boolean } = {},
+    opts: { allowOverCreditLimit?: boolean; completedOffline?: boolean; fromStore?: boolean } = {},
   ): Promise<VoucherHeader> {
     // First, before anything reads the payments: a return is the customer's
     // credit, unless a salesman allowed to refund cash chose cash. See
@@ -377,7 +381,7 @@ export class VouchersService implements OnModuleInit {
     // into the dto BEFORE the voucher is built, so gifts post as real lines and
     // their stock moves. MUST run before createUnchecked (was previously dead
     // code after an early return, so offers never applied on posted sales).
-    const offerResult = await this.applyOffers(dto);
+    const offerResult = opts.fromStore ? null : await this.applyOffers(dto);
     const saleLoc = saleLocationOf(dto);
     const result = await this.createUnchecked(dto);
     // Deliberately left OUTSIDE the transaction, both of them, and both already
@@ -389,7 +393,7 @@ export class VouchersService implements OnModuleInit {
     // Every sale is also a CALL on that customer, so the dashboard and the visit
     // reports show it. Without this a full selling day reads as zero visits —
     // customer_visits was only ever written by the app's explicit "log visit".
-    await this.recordSaleVisit(dto, saleLoc);
+    if (!opts.fromStore) await this.recordSaleVisit(dto, saleLoc);
     // Mirror posted vouchers to the ERP (ErpSync listener filters by kind + enqueues
     // an outbox push; no-op when ERP off). Stock IN/OUT adjustments aren't mirrored.
     if (result.isPosted) {

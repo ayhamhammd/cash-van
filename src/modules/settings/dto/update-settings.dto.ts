@@ -162,6 +162,15 @@ export class UpdateAppSettingsDto {
   itemTargetsEnabled?: boolean;
 
   @ApiPropertyOptional({
+    description:
+      "Program feature: the customers' store app (7StorePlace) — office activation of customers, " +
+      'the store choosing a salesman, store orders. OFF ⇒ the store is refused; nothing is lost.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  storeAppEnabled?: boolean;
+
+  @ApiPropertyOptional({
     example: true,
     description:
       'Program feature: a delivery needs a photo and the customer\'s signature ' +

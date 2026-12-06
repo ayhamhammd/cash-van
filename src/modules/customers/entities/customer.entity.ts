@@ -203,4 +203,12 @@ export class Customer extends BaseEntity {
 
     @Column({ name: 'tax_exemption_valid_to', type: 'timestamptz', nullable: true })
   taxExemptionValidTo?: Date | null;
+
+  /** When the office switched this customer on for the store app (docs/SPEC-store-app.md). Null = not on the app. */
+  @Column({ name: 'store_app_activated_at', type: 'timestamptz', nullable: true })
+  storeAppActivatedAt?: Date | null;
+
+  /** The phone the customer signs in to the store app with. */
+  @Column({ name: 'store_app_phone', type: 'text', nullable: true })
+  storeAppPhone?: string | null;
 }

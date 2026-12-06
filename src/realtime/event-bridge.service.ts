@@ -254,6 +254,18 @@ export class EventBridgeService {
     this.gateway.broadcastForRep('approval.decided', p, repIdOf(p));
   }
 
+  // The customers' store app (docs/SPEC-store-app.md): a new order or a status
+  // change reaches the dashboards watching that salesman, and his phone.
+  @OnEvent('store-order.created')
+  onStoreOrderCreated(p: Record<string, unknown>): void {
+    this.gateway.broadcastForRep('store-order.created', p, repIdOf(p));
+  }
+
+  @OnEvent('store-order.changed')
+  onStoreOrderChanged(p: Record<string, unknown>): void {
+    this.gateway.broadcastForRep('store-order.changed', p, repIdOf(p));
+  }
+
   @OnEvent('notification.created')
   onNotificationCreated(p: Record<string, unknown>): void {
     this.gateway.broadcast('notification.created', p);

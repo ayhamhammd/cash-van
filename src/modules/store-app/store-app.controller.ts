@@ -1,0 +1,88 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { RequirePermissions } from '../../common/decorators/permissions.decorator';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { RepScopeService } from '../users/rep-scope.service';
+import { ActivateStoreAppDto, CancelStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
+import { StoreAppService } from './store-app.service';
+import { StoreClient } from './store-client';
+
+/** Store orders on the dashboard (docs/SPEC-store-app.md §5). */
+@ApiTags('store-orders')
+@ApiBearerAuth()
+@Controller({ path: 'store-orders', version: '1' })
+export class StoreOrdersController {
+  constructor(
+    private readonly service: StoreAppService,
+    private readonly repScope: RepScopeService,
+  ) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Orders customers placed in the store app', description: 'Scoped to the salesmen the user may see.' })
+  @ApiOkResponse({ description: '{ items, total, counts: { RECEIVED, CONFIRMED, DELIVERED, CANCELLED } }' })
+  async list(@Query() query: ListStoreOrdersQuery, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.list(query, await this.repScope.visibleRepIds(user));
+  }
+
+  @Post(':id/confirm')
+  @RequirePermissions('canMakeVoucher')
+  @ApiOperation({ summary: 'Confirm: post the ORDER for the salesman to deliver' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  confirm(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.confirm(id);
+  }
+
+  @Post(':id/cancel')
+  @RequirePermissions('canMakeVoucher')
+  @ApiOperation({ summary: 'Cancel an order nobody confirmed yet (its draft is deleted)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  cancel(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelStoreOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.cancelFromOffice(id, user?.sub ?? null, dto.reason);
+  }
+}
+
+/** Switching a customer on for the store app, from their page (docs/SPEC-store-app.md §3). */
+@ApiTags('store-app')
+@ApiBearerAuth()
+@UseGuards(RolesGuard)
+@Roles('admin', 'manager')
+@Controller({ version: '1' })
+export class StoreAppController {
+  constructor(
+    private readonly service: StoreAppService,
+    private readonly store: StoreClient,
+  ) {}
+
+  @Post('customers/:id/store-app/activate')
+  @ApiOperation({
+    summary: 'Activate a customer on the store app',
+    description:
+      'Creates or updates the app account on the same ERP customer. Without a password the store generates one, returned ONCE.',
+  })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'Customer id' })
+  activate(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ActivateStoreAppDto) {
+    return this.service.activate(id, dto);
+  }
+
+  @Post('customers/:id/store-app/deactivate')
+  @ApiOperation({ summary: 'Switch a customer off the store app' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'Customer id' })
+  deactivate(@Param('id', ParseUUIDPipe) id: string) {
+    return this.service.deactivate(id);
+  }
+
+  @Post('settings/store-app/test')
+  @Roles('admin')
+  @ApiOperation({ summary: 'Test the connection to the store backend' })
+  test() {
+    return this.store.ping();
+  }
+}

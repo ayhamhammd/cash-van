@@ -8,6 +8,7 @@ export class UpdateProgramFeaturesDto extends PickType(UpdateAppSettingsDto, [
   'containersEnabled',
   'deliveryEnabled',
   'itemTargetsEnabled',
+  'storeAppEnabled',
   'deliveryIncreaseRequests',
   'deliveryProofRequired',
   'targetsIncludeTax',
