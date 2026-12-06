@@ -60,6 +60,8 @@ export interface CreateStoreOrderInput {
 export interface StoreOrderListQuery {
   status?: StoreOrderStatus;
   repId?: string;
+  soldBy?: string;
+  pay?: string;
   q?: string;
   from?: string;
   to?: string;
@@ -403,6 +405,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     items: Array<Record<string, unknown>>;
     total: number;
     counts: Record<StoreOrderStatus, number>;
+    sums: { storeTotal: string; current: string; delivered: string; cash: string; credit: string };
   }> {
     await this.requireEnabled();
     const where: string[] = [];
@@ -415,6 +418,9 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     if (query.repId) add('so.rep_id = $?', query.repId);
     if (query.from) add('so.created_at >= $?::date', query.from);
     if (query.to) add(`so.created_at < ($?::date + interval '1 day')`, query.to);
+    // Who delivered it — the salesman who made the SALE — and how it was paid.
+    if (query.soldBy) add('sr.code = $?', query.soldBy);
+    if (query.pay) add('EXISTS (SELECT 1 FROM payments pm WHERE pm.voucher_number = sv.voucher_number AND pm.payment_type = $?)', query.pay);
     if (query.q?.trim()) {
       params.push(`%${query.q.trim()}%`);
       const p = `$${params.length}`;
@@ -464,7 +470,23 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       listParams,
     );
     const total = query.status ? counts[query.status] : Object.values(counts).reduce((a, b) => a + b, 0);
-    return { items, total, counts };
+    // The totals strip: every matching order, not just this page.
+    const sumRows: Array<Record<string, string | null>> = await this.dataSource.query(
+      `SELECT COALESCE(sum(x.total), 0) AS "storeTotal", COALESCE(sum(x.current), 0) AS current,
+              COALESCE(sum(x.sale_total) FILTER (WHERE x.status = 'DELIVERED'), 0) AS delivered,
+              COALESCE(sum(x.cash), 0) AS cash, COALESCE(sum(x.credit), 0) AS credit
+         FROM (
+           SELECT so.total, COALESCE(sv.net_total, vh.net_total, so.total) AS current, sv.net_total AS sale_total,
+                  (SELECT sum(pm.amount) FROM payments pm WHERE pm.voucher_number = sv.voucher_number AND pm.payment_type = 'CASH') AS cash,
+                  (SELECT sum(pm.amount) FROM payments pm WHERE pm.voucher_number = sv.voucher_number AND pm.payment_type = 'CREDIT') AS credit,
+                  ${STORE_ORDER_STATUS_SQL} AS status
+             ${base}
+         ) x ${statusFilter}`,
+      listParams,
+    );
+    const r0 = sumRows[0] ?? {};
+    const m = (v: string | null | undefined) => (Number(v) || 0).toFixed(3);
+    return { items, total, counts, sums: { storeTotal: m(r0.storeTotal), current: m(r0.current), delivered: m(r0.delivered), cash: m(r0.cash), credit: m(r0.credit) } };
   }
 
   /** One store order with its lines and the customer's contact, for the salesman's phone and the dashboard. */

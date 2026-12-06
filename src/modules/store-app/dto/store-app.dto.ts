@@ -156,6 +156,17 @@ export class ListStoreOrdersQuery {
   @IsDateString()
   to?: string;
 
+  @ApiPropertyOptional({ description: "Delivered by: the code of the salesman who made the SALE" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  soldBy?: string;
+
+  @ApiPropertyOptional({ enum: ['CASH', 'CREDIT', 'CARD', 'CHEQUE', 'TRANSFER'], description: 'How the delivering SALE was paid' })
+  @IsOptional()
+  @IsIn(['CASH', 'CREDIT', 'CARD', 'CHEQUE', 'TRANSFER'])
+  pay?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @Type(() => Number)
