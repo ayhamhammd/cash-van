@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   ArrayMinSize,
   IsDateString,
   IsIn,
@@ -206,4 +207,16 @@ export class EditStoreOrderDto {
   @ValidateNested({ each: true })
   @Type(() => EditStoreOrderLineDto)
   lines!: EditStoreOrderLineDto[];
+}
+
+/** POST /store-orders/:id/reassign — hand a waiting order to another salesman. */
+export class ReassignStoreOrderDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  repId!: string;
+
+  @ApiPropertyOptional({ description: "Also make him the customer's salesman (the customer's next orders go to him)." })
+  @IsOptional()
+  @IsBoolean()
+  moveCustomer?: boolean;
 }

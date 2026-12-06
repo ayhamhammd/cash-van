@@ -426,6 +426,9 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       LEFT JOIN voucher_headers vh ON vh.id = so.voucher_id
       LEFT JOIN customers c ON c.customer_number = so.customer_number
       LEFT JOIN reps r ON r.id = so.rep_id
+      LEFT JOIN voucher_headers sv ON sv.voucher_number = so.sale_voucher_number AND sv.trans_kind = 'SALE'
+      LEFT JOIN users su ON su.user_number = sv.user_code
+      LEFT JOIN reps sr ON sr.user_id = su.id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
 
     const countRows: Array<{ status: StoreOrderStatus; n: string }> = await this.dataSource.query(
@@ -448,6 +451,11 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
                 vh.net_total AS "voucherTotal", so.customer_note AS "customerNote", so.address,
                 jsonb_array_length(so.lines) AS "lineCount", so.cancel_reason AS "cancelReason",
                 so.cancelled_by AS "cancelledBy", so.cancelled_at AS "cancelledAt", so.created_at AS "createdAt",
+                so.edit_count AS "editCount", so.push_pending AS "pushPending",
+                -- Who delivered it: the salesman who made the SALE (he may not be the one it was sent to).
+                so.sale_voucher_number AS "saleVoucherNumber", sv.id AS "saleId", sv.net_total AS "saleTotal",
+                sv.in_date AS "soldAt", COALESCE(sr.name_ar, su.name) AS "soldByName", sr.code AS "soldByCode",
+                (SELECT string_agg(DISTINCT pm.payment_type, ',') FROM payments pm WHERE pm.voucher_number = sv.voucher_number) AS "salePayment",
                 ${STORE_ORDER_STATUS_SQL} AS status
            ${base}
        ) x ${statusFilter}
@@ -523,7 +531,127 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       cancelReason: o.cancelReason ?? null,
       cancelledBy: o.cancelledBy ?? null,
       lines: await this.detailLines(o, v?.transactions ?? []),
+      sale: await this.saleOf(o.saleVoucherNumber ?? sale?.voucherNumber ?? null),
+      timeline: [
+        { at: o.createdAt, kind: 'received' },
+        ...(o.editedAt ? [{ at: o.editedAt, kind: 'edited' }] : []),
+        ...(v?.isPosted ? [{ at: v.updatedAt ?? null, kind: 'confirmed' }] : []),
+        ...(o.cancelledAt ? [{ at: o.cancelledAt, kind: 'cancelled' }] : []),
+      ],
     };
+  }
+
+  /** The SALE that delivered an order: who made it, when, how it was paid, and its lines. */
+  private async saleOf(voucherNumber: string | null) {
+    if (!voucherNumber) return null;
+    const sv = await this.dataSource
+      .getRepository(VoucherHeader)
+      .findOne({ where: { voucherNumber, transKind: 'SALE' }, relations: { transactions: true } });
+    if (!sv) return null;
+    const who: Array<{ name: string | null; code: string | null }> = await this.dataSource.query(
+      `SELECT COALESCE(r.name_ar, u.name) AS name, r.code
+         FROM users u LEFT JOIN reps r ON r.user_id = u.id WHERE u.user_number = $1 LIMIT 1`,
+      [sv.userCode],
+    );
+    const pays: Array<{ payment_type: string; amount: string }> = await this.dataSource.query(
+      `SELECT payment_type, amount FROM payments WHERE voucher_number = $1`,
+      [voucherNumber],
+    );
+    return {
+      id: sv.id,
+      voucherNumber: sv.voucherNumber,
+      at: sv.inDate,
+      total: sv.netTotal,
+      salesman: { name: who[0]?.name ?? sv.userCode, code: who[0]?.code ?? null, userCode: sv.userCode },
+      payments: pays.map((p) => ({ type: p.payment_type, amount: p.amount })),
+      lines: (sv.transactions ?? []).map((l) => ({
+        itemNumber: l.itemNumber,
+        itemName: l.itemName,
+        quantity: l.itemQty,
+        unitName: l.unitName ?? null,
+        unitPrice: l.unitPrice,
+        discount: l.discountValue,
+        total: l.netTotal,
+      })),
+    };
+  }
+
+  /**
+   * Hand a waiting order to another salesman (the office): the draft is rebuilt
+   * on his name and van — same lines and prices — and he is told. With
+   * `moveCustomer` the customer becomes his too (the ordinary reassignment:
+   * both vans and the ERP follow), so the customer's next orders go to him.
+   */
+  async reassign(id: string, repId: string, moveCustomer: boolean, visibleRepIds: string[] | null) {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o || (visibleRepIds && (!o.repId || !visibleRepIds.includes(o.repId)))) {
+      throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    }
+    const now = await this.statusOf(o);
+    if (now.status !== 'RECEIVED') {
+      throw new ConflictException({ code: 'ORDER_NOT_WAITING', message: 'Only a waiting order can go to another salesman.', status: now.status });
+    }
+    const rep = await this.reps.findOne({ where: { id: repId } });
+    if (!rep?.userId) throw new BadRequestException({ code: 'NO_SALESMAN', message: 'That salesman has no login.' });
+    const owner = await this.dataSource.getRepository(User).findOne({ where: { id: rep.userId } });
+    if (!owner) throw new BadRequestException({ code: 'NO_SALESMAN', message: 'That salesman has no login.' });
+    const van: Array<{ wh_number: string }> = await this.dataSource.query(
+      `SELECT w.wh_number FROM warehouses w WHERE w.id = $1 LIMIT 1`,
+      [rep.vanId ?? null],
+    );
+    const storeNumber = van[0]?.wh_number ?? rep.code ?? undefined;
+    const old = await this.dataSource
+      .getRepository(VoucherHeader)
+      .findOneOrFail({ where: { id: o.voucherId! }, relations: { transactions: true } });
+    // Gift lines are recomputed by the offers on the new draft, not copied.
+    const lines = (old.transactions ?? [])
+      .filter((l) => !isFreeVoucherLine(l))
+      .map((l) => ({
+        itemNumber: l.itemNumber,
+        itemName: l.itemName,
+        itemQty: l.itemQty,
+        unitPrice: l.unitPrice,
+        discountValue: l.discountValue,
+        storeNumber,
+        ...(l.itemUnitId
+          ? { itemUnitId: l.itemUnitId, unitCode: l.unitCode ?? undefined, unitName: l.unitName ?? undefined, unitBaseQty: l.unitBaseQty ?? undefined }
+          : {}),
+      }));
+    const mode = await this.settings.storeOffersMode();
+    // The kept discounts already include VanFlow's offers when they priced it: rebuild
+    // from the store's share only, so the offers are not counted twice.
+    if (mode !== 'store') {
+      const units = await this.skuMap(lines);
+      for (const l of lines) {
+        const sku = units.get(skuKey(l))!.skuCode;
+        l.discountValue = (mode === 'vanflow' ? 0 : storeDiscountFor(o.lines, sku, Number(l.itemQty))).toFixed(3);
+      }
+    }
+    const fresh = await this.vouchers.create(
+      { transKind: 'ORDER', userCode: owner.userNumber, customerNumber: old.customerNumber ?? o.customerNumber, notes: old.notes ?? undefined, isPosted: false, transactions: lines },
+      { fromStore: true, storeOffers: mode !== 'store' },
+    );
+    await this.vouchers.remove(old.id).catch((e) => this.logger.warn(`reassign ${o.id}: old draft not removed: ${String(e)}`));
+    const previousRepId = o.repId ?? null;
+    await this.orders.update(o.id, { repId: rep.id, voucherId: fresh.id, voucherNumber: fresh.voucherNumber });
+    if (moveCustomer) {
+      const c = await this.customers.findOne({ where: { customerNumber: o.customerNumber } });
+      if (c && c.repId !== rep.id) await this.customersService.reassign(c.id, rep.id);
+    }
+    await this.notifications
+      .notifyUser(rep.userId, {
+        kind: 'store-order.created',
+        titleAr: 'طلب متجر حُوّل إليك',
+        titleEn: 'A store order was handed to you',
+        bodyAr: `طلب ${o.storeOrderNumber}`,
+        bodyEn: `Order ${o.storeOrderNumber}`,
+        refType: 'store-order',
+        refId: o.id,
+      })
+      .catch((e) => this.logger.warn(`notify rep: ${String(e)}`));
+    this.events.emit('store-order.changed', { id: o.id, repId: rep.id, previousRepId, status: 'RECEIVED' });
+    return this.detail(o.id, null);
   }
 
   private async areaName(areaId: string | null): Promise<string | null> {

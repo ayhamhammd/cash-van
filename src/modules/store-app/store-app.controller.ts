@@ -7,7 +7,7 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { RepScopeService } from '../users/rep-scope.service';
-import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, EditStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
+import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, EditStoreOrderDto, ListStoreOrdersQuery, ReassignStoreOrderDto } from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
 import { StoreClient } from './store-client';
 
@@ -49,6 +49,19 @@ export class StoreOrdersController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.service.editLines(id, dto.lines, await this.repScope.visibleRepIds(user));
+  }
+
+  @Post(':id/reassign')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'manager')
+  @ApiOperation({ summary: 'Hand a waiting store order to another salesman (optionally the customer too)' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async reassign(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReassignStoreOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.reassign(id, dto.repId, dto.moveCustomer === true, await this.repScope.visibleRepIds(user));
   }
 
   @Post(':id/deliver')
