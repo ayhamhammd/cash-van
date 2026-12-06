@@ -22,8 +22,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { InvoiceTemplatesService } from './invoice-templates.service';
+import { InvoiceTemplatesService, toBuiltin } from './invoice-templates.service';
 import {
+  BuiltinInvoiceTemplateQueryDto,
   CreateInvoiceTemplateDto,
   ListInvoiceTemplatesQueryDto,
   ResolveInvoiceTemplateQueryDto,
@@ -59,6 +60,16 @@ export class InvoiceTemplatesController {
   @ApiOkResponse({ description: 'The template to render' })
   resolve(@Query() q: ResolveInvoiceTemplateQueryDto) {
     return this.templates.resolve(q.documentType, q.branchId);
+  }
+
+  @Get('builtin')
+  @ApiOperation({
+    summary: 'The fixed copy of a document type',
+    description: 'The layout printed when nothing is saved — what the designer restores to. Never stored.',
+  })
+  @ApiOkResponse({ description: 'The built-in template (id null)' })
+  builtin(@Query() q: BuiltinInvoiceTemplateQueryDto) {
+    return toBuiltin(q.documentType);
   }
 
   @Get(':id')

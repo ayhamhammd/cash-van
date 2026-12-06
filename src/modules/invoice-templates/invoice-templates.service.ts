@@ -14,6 +14,7 @@ import {
   BUILTIN_INVOICE,
   BUILTIN_SCALE_LABEL,
 } from './builtin-layouts';
+import { VAN_REPORT_LAYOUTS, VAN_REPORT_TITLES, isVanReport } from './van-report-layouts';
 
 const SPECIAL_LABEL_LAYOUTS: Partial<Record<DocumentType, Record<string, unknown>>> = {
   SCALE_LABEL: BUILTIN_SCALE_LABEL,
@@ -38,14 +39,19 @@ export interface BuiltinTemplate {
 }
 
 export function toBuiltin(documentType: DocumentType, paperSize: PaperSize = 'A4'): BuiltinTemplate {
+  const van = isVanReport(documentType);
   return {
     id: null,
-    name: 'Built-in Default',
+    name: van ? `${VAN_REPORT_TITLES[documentType].ar} — النسخة الثابتة` : 'Built-in Default',
     documentType,
-    paperSize: SPECIAL_LABEL_PAPER[documentType] ?? paperSize,
+    // A salesman report's fixed copy is an A4 sheet whatever was asked for.
+    paperSize: van ? 'A4' : SPECIAL_LABEL_PAPER[documentType] ?? paperSize,
     isDefault: true,
     branchId: null,
-    layout: SPECIAL_LABEL_LAYOUTS[documentType] ?? BUILTIN_INVOICE,
+    // A fresh copy each time: the designer edits what it is handed.
+    layout: van
+      ? structuredClone(VAN_REPORT_LAYOUTS[documentType])
+      : SPECIAL_LABEL_LAYOUTS[documentType] ?? BUILTIN_INVOICE,
     createdAt: null,
     updatedAt: null,
   };

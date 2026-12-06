@@ -1,5 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { InvoiceTemplatesService, toBuiltin } from './invoice-templates.service';
+import { InvoiceTemplatesService, assertLayoutShape, toBuiltin } from './invoice-templates.service';
+import { VAN_REPORT_LAYOUTS, VAN_REPORT_TYPES } from './van-report-layouts';
 
 /**
  * The fallback chain and the "one global default" rule, exercised against a
@@ -78,5 +79,41 @@ describe('InvoiceTemplatesService', () => {
   it('404s on a missing delete', async () => {
     const { svc } = build([]);
     await expect(svc.remove('nope')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  describe('salesman report fixed copies', () => {
+    it('gives every van report an A4 layout with a data table', () => {
+      for (const t of VAN_REPORT_TYPES) {
+        const b = toBuiltin(t, 'THERMAL_80');
+        expect(b.paperSize).toBe('A4');
+        expect(b.name).toContain('النسخة الثابتة');
+        const els = b.layout.elements as Array<{ type: string; zone: string; x: number; width: number }>;
+        expect(els.filter((e) => e.type === 'REPORT_TABLE')).toHaveLength(1);
+        // Nothing hangs off the 190 mm printable width.
+        for (const e of els) expect(e.x + e.width).toBeLessThanOrEqual(190.01);
+        expect(() => assertLayoutShape(b.layout)).not.toThrow();
+      }
+    });
+
+    it('table columns fill the printable width', () => {
+      for (const t of VAN_REPORT_TYPES) {
+        const table = (VAN_REPORT_LAYOUTS[t].elements as Array<{ type: string; props: { columns: Array<{ width: number }> } }>)
+          .find((e) => e.type === 'REPORT_TABLE')!;
+        expect(table.props.columns.reduce((a, c) => a + c.width, 0)).toBe(190);
+      }
+    });
+
+    it('hands out a copy, so editing it never touches the fixed one', () => {
+      const a = toBuiltin('VAN_STOCK');
+      (a.layout.elements as unknown[]).length = 0;
+      expect((toBuiltin('VAN_STOCK').layout.elements as unknown[]).length).toBeGreaterThan(0);
+    });
+
+    it('resolves to the fixed copy when nothing is saved', async () => {
+      const { svc } = build([]);
+      const r = await svc.resolve('VAN_SALES_REPORT');
+      expect(r.id).toBeNull();
+      expect(r.paperSize).toBe('A4');
+    });
   });
 });

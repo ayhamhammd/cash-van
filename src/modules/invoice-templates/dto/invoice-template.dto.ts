@@ -9,6 +9,8 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+import { VAN_REPORT_TYPES } from '../van-report-layouts';
+
 /** Every document the designer can lay out. Mirrors the frontend DocumentType. */
 export const DOCUMENT_TYPES = [
   'SALE_INVOICE',
@@ -40,6 +42,8 @@ export const DOCUMENT_TYPES = [
   'REPORT_MULTI_BRANCH',
   'SCALE_LABEL',
   'BARCODE_LABEL',
+  // The salesman app's reports — fixed copies in van-report-layouts.ts.
+  ...VAN_REPORT_TYPES,
 ] as const;
 export type DocumentType = (typeof DOCUMENT_TYPES)[number];
 
@@ -94,6 +98,12 @@ export class ResolveInvoiceTemplateQueryDto {
   @IsString()
   @MaxLength(64)
   branchId?: string;
+}
+
+export class BuiltinInvoiceTemplateQueryDto {
+  @ApiProperty({ enum: DOCUMENT_TYPES })
+  @IsIn(DOCUMENT_TYPES)
+  documentType!: DocumentType;
 }
 
 export class ListInvoiceTemplatesQueryDto {
