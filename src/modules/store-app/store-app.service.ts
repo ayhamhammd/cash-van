@@ -445,6 +445,115 @@ export class StoreAppService {
     return { items, total, counts };
   }
 
+  /** One store order with its lines and the customer's contact, for the salesman's phone and the dashboard. */
+  async detail(id: string, visibleRepIds: string[] | null) {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o || (visibleRepIds && (!o.repId || !visibleRepIds.includes(o.repId)))) {
+      throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    }
+    const v = o.voucherId
+      ? await this.dataSource
+          .getRepository(VoucherHeader)
+          .findOne({ where: { id: o.voucherId }, relations: { transactions: true }, withDeleted: true })
+      : null;
+    const c = await this.customers.findOne({ where: { customerNumber: o.customerNumber } });
+    const rep = o.repId ? await this.reps.findOne({ where: { id: o.repId } }) : null;
+    const sale = v
+      ? await this.dataSource
+          .getRepository(VoucherHeader)
+          .findOne({ where: { referenceVoucherNumber: v.voucherNumber, transKind: 'SALE' } })
+      : null;
+    return {
+      id: o.id,
+      storeOrderId: o.storeOrderId,
+      storeOrderNumber: o.storeOrderNumber,
+      status: storeOrderStatus({ cancelledAt: o.cancelledAt, voucher: v }),
+      createdAt: o.createdAt,
+      customer: c
+        ? {
+            id: c.id,
+            customerNumber: c.customerNumber,
+            name: c.nameAr || c.customerName,
+            phone: c.storeAppPhone || c.phone || null,
+            latitude: c.latitude ?? null,
+            longitude: c.longitude ?? null,
+          }
+        : { id: null, customerNumber: o.customerNumber, name: o.customerNumber, phone: null, latitude: null, longitude: null },
+      salesman: rep?.code ? toSalesman(rep) : null,
+      voucherId: o.voucherId ?? null,
+      voucherNumber: o.voucherNumber ?? null,
+      saleVoucherNumber: sale?.voucherNumber ?? null,
+      total: o.total,
+      voucherTotal: v?.netTotal ?? null,
+      customerNote: o.customerNote ?? null,
+      address: o.address ?? null,
+      cancelReason: o.cancelReason ?? null,
+      cancelledBy: o.cancelledBy ?? null,
+      lines: (v?.transactions ?? []).map((l) => ({
+        itemNumber: l.itemNumber,
+        itemName: l.itemName,
+        quantity: l.itemQty,
+        unitName: l.unitName ?? null,
+        unitPrice: l.unitPrice,
+        discount: l.discountValue,
+        total: l.netTotal,
+      })),
+    };
+  }
+
+  /**
+   * The salesman handed the goods over: the confirmed ORDER becomes his SALE —
+   * same lines and prices, paid in cash or on the customer's account — and the
+   * order is closed (its hold released; the SALE took the goods off the van).
+   * The customer's app then shows the order as delivered.
+   */
+  async deliver(id: string, paymentType: 'CASH' | 'CREDIT', visibleRepIds: string[] | null) {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o || (visibleRepIds && (!o.repId || !visibleRepIds.includes(o.repId)))) {
+      throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    }
+    const now = await this.statusOf(o);
+    if (now.status !== 'CONFIRMED') {
+      throw new ConflictException({
+        code: 'ORDER_NOT_CONFIRMED',
+        message: now.status === 'RECEIVED' ? 'Confirm the order before delivering it.' : `This order is already ${now.status.toLowerCase()}.`,
+        status: now.status,
+      });
+    }
+    const order = await this.dataSource
+      .getRepository(VoucherHeader)
+      .findOneOrFail({ where: { id: o.voucherId! }, relations: { transactions: true } });
+    const lines = (order.transactions ?? []).map((l) => ({
+      itemNumber: l.itemNumber,
+      itemName: l.itemName,
+      itemQty: l.itemQty,
+      unitPrice: l.unitPrice,
+      discountValue: l.discountValue,
+      discountPercentage: l.discountPercentage,
+      storeNumber: l.storeNumber ?? undefined,
+      ...(l.itemUnitId
+        ? { itemUnitId: l.itemUnitId, unitCode: l.unitCode ?? undefined, unitName: l.unitName ?? undefined, unitBaseQty: l.unitBaseQty ?? undefined }
+        : {}),
+    }));
+    const dto: CreateVoucherDto = {
+      transKind: 'SALE',
+      userCode: order.userCode,
+      customerNumber: order.customerNumber ?? o.customerNumber,
+      referenceVoucherNumber: order.voucherNumber,
+      notes: `تسليم طلب تطبيق المتجر رقم ${o.storeOrderNumber}`,
+      isPosted: true,
+      transactions: lines,
+      payments: [{ paymentType, amount: Number(order.netTotal).toFixed(3) }],
+    };
+    // Same prices as the order (no second round of offers); the credit limit still applies to an on-account sale.
+    const sale = await this.vouchers.create(dto, { fromStore: true });
+    await this.vouchers.fulfill(order.id);
+    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'DELIVERED' });
+    return { status: 'DELIVERED' as StoreOrderStatus, saleVoucherNumber: sale.voucherNumber };
+  }
+
   /** The office or the salesman confirms: the draft ORDER is posted (stock reserved on his van, sent to the ERP). */
   async confirm(id: string): Promise<{ status: StoreOrderStatus }> {
     await this.requireEnabled();

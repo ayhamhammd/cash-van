@@ -1367,7 +1367,8 @@ export class VouchersService implements OnModuleInit {
 
   /**
    * Fulfil an ORDER: release its reservation and ship the goods from the van
-   * (reserved -= qty, quantity -= qty). Idempotent via `is_fulfilled`.
+   * (reserved -= qty, quantity -= qty) — or, when a SALE referencing it already
+   * shipped them, release the reservation only. Idempotent via `is_fulfilled`.
    */
   async fulfill(id: string): Promise<VoucherHeader> {
     return this.dataSource.transaction(async (em) => {
@@ -1386,6 +1387,13 @@ export class VouchersService implements OnModuleInit {
         throw new ConflictException('Order already fulfilled');
       }
 
+      // Converted to a sale ("convert to sale" on the dashboard, "delivered" for a
+      // store order)? Then that SALE already took the goods off the van when it
+      // posted, and fulfilling only releases the hold. Shipping them again here
+      // took every converted order off the van twice.
+      const soldBySale = await em.getRepository(VoucherHeader).exist({
+        where: { referenceVoucherNumber: header.voucherNumber, transKind: 'SALE' },
+      });
       const rep = await this.resolveRep(em, header.userCode);
       if (rep) {
         for (const line of header.transactions ?? []) {
@@ -1395,6 +1403,16 @@ export class VouchersService implements OnModuleInit {
           if (!product) continue;
           const qty = Math.round(Number(line.itemQty) || 0);
           if (qty <= 0) continue;
+          if (soldBySale) {
+            await em.query(
+              `UPDATE van_stock
+                  SET reserved    = GREATEST(0, reserved - $4),
+                      snapshot_at = now()
+                WHERE rep_id = $1 AND product_id = $2 AND stock_unit_code = $3`,
+              [rep.id, product.id, line.stockUnitCode ?? '', qty],
+            );
+            continue;
+          }
           // Releasing the reservation and shipping the goods, atomically and in
           // the database — the read-modify-write this replaces lost one of two
           // concurrent fulfilments of the same pool.

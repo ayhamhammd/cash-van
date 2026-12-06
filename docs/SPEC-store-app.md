@@ -87,8 +87,17 @@ through `erp_id_map (entity 'item')`; a non-base SKU becomes the item's unit row
 - Realtime: `store-order.created`, `store-order.changed` (scoped like approvals); notification
   kinds `store-order.created`, `store-app.customer-picked`.
 
-## 6. Not in phase 1
+## 6. The salesman's phone (phase 2)
 
-- A store-orders screen on the FlowVan phone (the salesman is notified; he confirms/delivers
-  from the dashboard or by converting the order on his phone's existing flow).
+FlowVan's **Store orders** screen: the salesman's own orders (`GET /store-orders`, rep-scoped),
+one order with its lines and the customer's phone (`GET /store-orders/:id`), confirm, cancel, and
+**deliver** — `POST /store-orders/:id/deliver {paymentType: CASH|CREDIT}`: the confirmed ORDER
+becomes his SALE (same lines and prices, `referenceVoucherNumber` = the order), then the order is
+fulfilled. `store-order.created` / `.changed` also reach his phone (`emitToRep`), which rings.
+
+Fulfilling an order that a SALE already references only releases its reservation: the SALE took the
+goods off the van. (Before, the dashboard's *Convert to sale* took them off twice.)
+
+## 7. Not built
+
 - Price differences: the store's price is taken as given; VanFlow does not re-price.

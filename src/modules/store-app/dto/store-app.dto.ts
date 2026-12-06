@@ -169,3 +169,9 @@ export class ListStoreOrdersQuery {
   @Min(0)
   offset?: number;
 }
+
+export class DeliverStoreOrderDto {
+  @ApiProperty({ enum: ['CASH', 'CREDIT'], description: 'Paid in cash at the door, or on the customer\'s account' })
+  @IsIn(['CASH', 'CREDIT'])
+  paymentType!: 'CASH' | 'CREDIT';
+}

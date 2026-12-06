@@ -259,11 +259,16 @@ export class EventBridgeService {
   @OnEvent('store-order.created')
   onStoreOrderCreated(p: Record<string, unknown>): void {
     this.gateway.broadcastForRep('store-order.created', p, repIdOf(p));
+    // …and the salesman's own phone, which rings and refreshes its store orders.
+    const repId = repIdOf(p);
+    if (repId) this.gateway.emitToRep(repId, 'store-order.created', p);
   }
 
   @OnEvent('store-order.changed')
   onStoreOrderChanged(p: Record<string, unknown>): void {
     this.gateway.broadcastForRep('store-order.changed', p, repIdOf(p));
+    const repId = repIdOf(p);
+    if (repId) this.gateway.emitToRep(repId, 'store-order.changed', p);
   }
 
   @OnEvent('notification.created')

@@ -7,7 +7,7 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { RepScopeService } from '../users/rep-scope.service';
-import { ActivateStoreAppDto, CancelStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
+import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
 import { StoreClient } from './store-client';
 
@@ -26,6 +26,25 @@ export class StoreOrdersController {
   @ApiOkResponse({ description: '{ items, total, counts: { RECEIVED, CONFIRMED, DELIVERED, CANCELLED } }' })
   async list(@Query() query: ListStoreOrdersQuery, @CurrentUser() user: AuthenticatedUser) {
     return this.service.list(query, await this.repScope.visibleRepIds(user));
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'One store order with its lines and the customer contact' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async detail(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.detail(id, await this.repScope.visibleRepIds(user));
+  }
+
+  @Post(':id/deliver')
+  @RequirePermissions('canMakeVoucher')
+  @ApiOperation({ summary: 'Delivered: the confirmed ORDER becomes the salesman\'s SALE (cash or on account) and is closed' })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async deliver(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DeliverStoreOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.deliver(id, dto.paymentType, await this.repScope.visibleRepIds(user));
   }
 
   @Post(':id/confirm')
