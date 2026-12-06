@@ -59,6 +59,34 @@ export class StoreOrder {
   @Column({ name: 'cancel_reason', type: 'text', nullable: true })
   cancelReason?: string | null;
 
+  /** The salesman (or office) last changed the lines before confirming (§8). */
+  @Column({ name: 'edited_at', type: 'timestamptz', nullable: true })
+  editedAt?: Date | null;
+
+  @Column({ name: 'edit_count', type: 'integer', default: 0 })
+  editCount!: number;
+
+  /** The store has not yet taken the latest lines (edit, VanFlow offers, a different sale): retried every minute. */
+  @Column({ name: 'push_pending', type: 'boolean', default: false })
+  pushPending!: boolean;
+
+  /** Why the lines changed: 'offers' | 'edited' | 'delivered'. */
+  @Column({ name: 'push_reason', type: 'text', nullable: true })
+  pushReason?: string | null;
+
+  @Column({ name: 'push_attempts', type: 'integer', default: 0 })
+  pushAttempts!: number;
+
+  @Column({ name: 'push_error', type: 'text', nullable: true })
+  pushError?: string | null;
+
+  @Column({ name: 'pushed_at', type: 'timestamptz', nullable: true })
+  pushedAt?: Date | null;
+
+  /** The SALE that delivered it (one-tap deliver, or finished in the cart). */
+  @Column({ name: 'sale_voucher_number', type: 'text', nullable: true })
+  saleVoucherNumber?: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  IsArray,
   ArrayMinSize,
   IsDateString,
   IsIn,
@@ -174,4 +175,35 @@ export class DeliverStoreOrderDto {
   @ApiProperty({ enum: ['CASH', 'CREDIT'], description: 'Paid in cash at the door, or on the customer\'s account' })
   @IsIn(['CASH', 'CREDIT'])
   paymentType!: 'CASH' | 'CREDIT';
+}
+
+/** One line of an edited store order, in VanFlow's terms (the cart the salesman built). */
+export class EditStoreOrderLineDto {
+  @ApiProperty({ description: 'VanFlow item number' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  itemNumber!: string;
+
+  @ApiPropertyOptional({ description: 'The item unit row (box, carton…); omitted for the base unit' })
+  @IsOptional()
+  @IsUUID()
+  itemUnitId?: string;
+
+  @ApiProperty({ description: 'Quantity in that unit' })
+  @IsNumber()
+  @Min(0.001)
+  @Max(1_000_000)
+  quantity!: number;
+}
+
+/** PUT /store-orders/:id/lines — the order's complete new lines (gift lines are recomputed, never sent). */
+export class EditStoreOrderDto {
+  @ApiProperty({ type: [EditStoreOrderLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(300)
+  @ValidateNested({ each: true })
+  @Type(() => EditStoreOrderLineDto)
+  lines!: EditStoreOrderLineDto[];
 }

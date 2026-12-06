@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -7,7 +7,7 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { RepScopeService } from '../users/rep-scope.service';
-import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
+import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, EditStoreOrderDto, ListStoreOrdersQuery } from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
 import { StoreClient } from './store-client';
 
@@ -33,6 +33,22 @@ export class StoreOrdersController {
   @ApiParam({ name: 'id', format: 'uuid' })
   async detail(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.detail(id, await this.repScope.visibleRepIds(user));
+  }
+
+  @Put(':id/lines')
+  @RequirePermissions('canMakeVoucher')
+  @ApiOperation({
+    summary: 'Edit a waiting store order: its complete new lines',
+    description:
+      'Only while RECEIVED. Rebuilds the draft ORDER (store prices kept for SKUs the customer ordered, offers per the store offers mode) and pushes the new lines to the store app.',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async editLines(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: EditStoreOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.editLines(id, dto.lines, await this.repScope.visibleRepIds(user));
   }
 
   @Post(':id/deliver')

@@ -5,8 +5,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
 
@@ -29,8 +31,12 @@ import {
   STORE_ORDER_STATUS_SQL,
   StoreOrderLineIn,
   StoreOrderStatus,
+  storeDiscountFor,
   storeOrderStatus,
+  storePriceFor,
+  toStoreLines,
   toVoucherLine,
+  isFreeVoucherLine,
 } from './store-order-mapping';
 
 /** A salesman as the store app shows him. */
@@ -72,8 +78,9 @@ export interface StoreOrderListQuery {
  * - the store reads each order's status back from here.
  */
 @Injectable()
-export class StoreAppService {
+export class StoreAppService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(StoreAppService.name);
+  private sweep?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -230,9 +237,14 @@ export class StoreAppService {
       [rep.vanId ?? null],
     );
     const storeNumber = van[0]?.wh_number ?? rep.code ?? undefined;
+    // Whose offers price it (§8): 'vanflow' drops the store's discounts and lets
+    // VanFlow's offers price the lines; 'both' keeps them and adds VanFlow's.
+    const mode = await this.settings.storeOffersMode();
     const lines = [];
     for (const l of input.lines) {
-      lines.push({ ...toVoucherLine(l, await this.resolveSku(l)), storeNumber });
+      const line = toVoucherLine(l, await this.resolveSku(l));
+      if (mode === 'vanflow') line.discountValue = '0.000';
+      lines.push({ ...line, storeNumber });
     }
 
     const note = [`طلب تطبيق المتجر رقم ${input.storeOrderNumber}`, input.note?.trim(), input.address?.trim()]
@@ -248,7 +260,7 @@ export class StoreAppService {
       isPosted: false,
       transactions: lines,
     };
-    const voucher = await this.vouchers.create(dto, { fromStore: true });
+    const voucher = await this.vouchers.create(dto, { fromStore: true, storeOffers: mode !== 'store' });
 
     const row = await this.orders.save(
       this.orders.create({
@@ -277,6 +289,8 @@ export class StoreAppService {
     };
     await this.notifications.notifyUser(rep.userId, notice).catch((e) => this.logger.warn(`notify rep: ${String(e)}`));
     await this.notifications.notifyManagers(notice, rep.userId).catch((e) => this.logger.warn(`notify managers: ${String(e)}`));
+    // VanFlow's offers re-priced it: the customer's app shows VanFlow's lines.
+    if (mode !== 'store') await this.queuePush(row.id, 'offers');
     this.events.emit('store-order.created', {
       id: row.id,
       repId: rep.id,
@@ -325,7 +339,7 @@ export class StoreAppService {
     const v = o.voucherId
       ? await this.dataSource.getRepository(VoucherHeader).findOne({ where: { id: o.voucherId }, withDeleted: true })
       : null;
-    return { storeOrderId: o.storeOrderId, voucherNumber: o.voucherNumber ?? null, status: storeOrderStatus({ cancelledAt: o.cancelledAt, voucher: v }) };
+    return { storeOrderId: o.storeOrderId, voucherNumber: o.voucherNumber ?? null, status: storeOrderStatus({ cancelledAt: o.cancelledAt, saleVoucherNumber: o.saleVoucherNumber, voucher: v }) };
   }
 
   /** Statuses of many store orders at once (the store polls its open ones). */
@@ -468,7 +482,7 @@ export class StoreAppService {
       id: o.id,
       storeOrderId: o.storeOrderId,
       storeOrderNumber: o.storeOrderNumber,
-      status: storeOrderStatus({ cancelledAt: o.cancelledAt, voucher: v }),
+      status: storeOrderStatus({ cancelledAt: o.cancelledAt, saleVoucherNumber: o.saleVoucherNumber, voucher: v }),
       createdAt: o.createdAt,
       customer: c
         ? {
@@ -483,23 +497,54 @@ export class StoreAppService {
       salesman: rep?.code ? toSalesman(rep) : null,
       voucherId: o.voucherId ?? null,
       voucherNumber: o.voucherNumber ?? null,
-      saleVoucherNumber: sale?.voucherNumber ?? null,
+      saleVoucherNumber: o.saleVoucherNumber ?? sale?.voucherNumber ?? null,
+      // §8: the salesman may change the lines until he confirms; the phone opens
+      // it in the cart and prices it by the manager's offers choice.
+      editable: storeOrderStatus({ cancelledAt: o.cancelledAt, saleVoucherNumber: o.saleVoucherNumber, voucher: v }) === 'RECEIVED',
+      offersMode: await this.settings.storeOffersMode(),
+      editedAt: o.editedAt ?? null,
+      editCount: o.editCount ?? 0,
+      storeUpdate: { pending: o.pushPending, reason: o.pushReason ?? null, error: o.pushError ?? null, pushedAt: o.pushedAt ?? null },
       total: o.total,
       voucherTotal: v?.netTotal ?? null,
       customerNote: o.customerNote ?? null,
       address: o.address ?? null,
       cancelReason: o.cancelReason ?? null,
       cancelledBy: o.cancelledBy ?? null,
-      lines: (v?.transactions ?? []).map((l) => ({
+      lines: await this.detailLines(o, v?.transactions ?? []),
+    };
+  }
+
+  /**
+   * The order's lines for a screen, plus what the cart needs: the unit row,
+   * whether a line is a gift (VanFlow offer — recomputed, never edited), and
+   * the store's own share of the discount. The cart starts from that share
+   * only: VanFlow's offers are evaluated again there and on the server, and
+   * carrying their discount in as well would count it twice.
+   */
+  private async detailLines(
+    o: StoreOrder,
+    lines: Array<{ itemNumber: string; itemName: string; itemQty: string; unitName?: string | null; unitPrice: string; discountValue: string; netTotal: string; itemUnitId?: string | null; unitCode?: string | null }>,
+  ) {
+    const mode = await this.settings.storeOffersMode();
+    const skus = await this.skuMap(lines);
+    return lines.map((l) => {
+      const free = isFreeVoucherLine(l);
+      const sku = skus.get(skuKey(l))!;
+      return {
         itemNumber: l.itemNumber,
         itemName: l.itemName,
         quantity: l.itemQty,
         unitName: l.unitName ?? null,
+        itemUnitId: l.itemUnitId ?? null,
+        unitCode: l.unitCode ?? null,
         unitPrice: l.unitPrice,
         discount: l.discountValue,
         total: l.netTotal,
-      })),
-    };
+        free,
+        storeDiscount: free || mode === 'vanflow' ? '0.000' : storeDiscountFor(o.lines, sku.skuCode, Number(l.itemQty)).toFixed(3),
+      };
+    });
   }
 
   /**
@@ -549,9 +594,215 @@ export class StoreAppService {
     };
     // Same prices as the order (no second round of offers); the credit limit still applies to an on-account sale.
     const sale = await this.vouchers.create(dto, { fromStore: true });
-    await this.vouchers.fulfill(order.id);
-    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'DELIVERED' });
+    await this.completeFromSale(o, sale.voucherNumber);
     return { status: 'DELIVERED' as StoreOrderStatus, saleVoucherNumber: sale.voucherNumber };
+  }
+
+  // ── §8: edit, sell from the cart, push the lines back to the store ─────────
+
+  /**
+   * The salesman (or the office) changes the order's lines before confirming
+   * it. VanFlow rebuilds the draft from the new lines — same salesman, van and
+   * note — so every rule a new order goes through (stock units, credit,
+   * offers) applies again; the old draft is deleted. Lines keep the store's
+   * price and discount for SKUs the customer ordered; a SKU the salesman added
+   * takes VanFlow's price. Then the store is told, so the customer sees it.
+   */
+  async editLines(
+    id: string,
+    input: Array<{ itemNumber: string; itemUnitId?: string | null; quantity: number }>,
+    visibleRepIds: string[] | null,
+  ) {
+    await this.requireEnabled();
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o || (visibleRepIds && (!o.repId || !visibleRepIds.includes(o.repId)))) {
+      throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    }
+    const now = await this.statusOf(o);
+    if (now.status !== 'RECEIVED') {
+      throw new ConflictException({
+        code: 'ORDER_NOT_EDITABLE',
+        message: now.status === 'CONFIRMED' ? 'A confirmed order is changed in the cart when it is delivered.' : `This order is already ${now.status.toLowerCase()}.`,
+        status: now.status,
+      });
+    }
+    const clean = input.filter((l) => Number(l.quantity) > 0);
+    if (!clean.length) throw new BadRequestException({ code: 'EMPTY_ORDER', message: 'The order has no lines.' });
+    const old = await this.dataSource
+      .getRepository(VoucherHeader)
+      .findOneOrFail({ where: { id: o.voucherId! }, relations: { transactions: true } });
+    const mode = await this.settings.storeOffersMode();
+    const storeNumber = old.transactions?.find((t) => t.storeNumber)?.storeNumber ?? undefined;
+    const items = this.dataSource.getRepository(ItemCart);
+    const units = this.dataSource.getRepository(ItemUnit);
+    const lines = [];
+    for (const l of clean) {
+      const item = await items.findOne({ where: { itemNumber: l.itemNumber } });
+      if (!item) throw new BadRequestException({ code: 'UNKNOWN_ITEM', message: `Item ${l.itemNumber} not found.` });
+      const unit = l.itemUnitId
+        ? await units.findOne({ where: { id: l.itemUnitId, itemId: item.id }, relations: { unit: true } })
+        : null;
+      if (l.itemUnitId && !unit) throw new BadRequestException({ code: 'UNKNOWN_UNIT', message: `That unit is not on item ${l.itemNumber}.` });
+      const qty = Math.round(Number(l.quantity) * 1000) / 1000;
+      const skuCode = unit ? (unit.erpSkuCode ?? '') : item.itemNumber;
+      const storePrice = skuCode ? storePriceFor(o.lines, skuCode) : null;
+      const price = storePrice ?? (unit ? Number(unit.salePrice) : Number(item.price) / 1000);
+      const discount = mode === 'vanflow' || !skuCode ? 0 : storeDiscountFor(o.lines, skuCode, qty);
+      lines.push({
+        itemNumber: item.itemNumber,
+        itemName: item.name,
+        itemQty: qty.toFixed(3),
+        unitPrice: price.toFixed(3),
+        discountValue: Math.min(discount, qty * price).toFixed(3),
+        storeNumber,
+        ...(unit
+          ? { itemUnitId: unit.id, unitCode: unit.unit?.code ?? undefined, unitName: unit.unit?.nameAr ?? undefined, unitBaseQty: unit.qty }
+          : {}),
+      });
+    }
+    const dto: CreateVoucherDto = {
+      transKind: 'ORDER',
+      userCode: old.userCode,
+      customerNumber: old.customerNumber ?? o.customerNumber,
+      notes: old.notes ?? undefined,
+      isPosted: false,
+      transactions: lines,
+    };
+    const fresh = await this.vouchers.create(dto, { fromStore: true, storeOffers: mode !== 'store' });
+    try {
+      await this.vouchers.remove(old.id);
+    } catch (e) {
+      this.logger.warn(`store order ${o.id}: old draft ${old.voucherNumber} not removed: ${String(e)}`);
+    }
+    await this.orders.update(o.id, {
+      voucherId: fresh.id,
+      voucherNumber: fresh.voucherNumber,
+      editedAt: new Date(),
+      editCount: (o.editCount ?? 0) + 1,
+    });
+    await this.queuePush(o.id, 'edited');
+    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'RECEIVED' });
+    return this.detail(o.id, visibleRepIds);
+  }
+
+  /**
+   * A posted SALE that references a store order's voucher delivered it: the
+   * salesman opened the order in the cart and sold it (maybe changed), or used
+   * the one-tap deliver. Waiting order → its draft is dropped (nothing was
+   * reserved); confirmed → its hold is released (the SALE took the goods).
+   * Either way the order is delivered and the store gets the sale's lines.
+   */
+  @OnEvent('erp.voucher.posted', { async: true })
+  async onVoucherPosted(e: { voucherNumber: string; transKind: string }): Promise<void> {
+    if (e?.transKind !== 'SALE') return;
+    try {
+      const sale = await this.dataSource
+        .getRepository(VoucherHeader)
+        .findOne({ where: { voucherNumber: e.voucherNumber, transKind: 'SALE' }, select: { id: true, referenceVoucherNumber: true } });
+      if (!sale?.referenceVoucherNumber) return;
+      const o = await this.orders.findOne({ where: { voucherNumber: sale.referenceVoucherNumber } });
+      if (o) await this.completeFromSale(o, e.voucherNumber);
+    } catch (err) {
+      this.logger.warn(`store order from sale ${e.voucherNumber}: ${String(err)}`);
+    }
+  }
+
+  /** Idempotent: the one-tap deliver and the posted-sale listener may both get here. */
+  async completeFromSale(o: StoreOrder, saleVoucherNumber: string): Promise<void> {
+    const now = await this.statusOf(o);
+    if (now.status === 'CANCELLED') return;
+    if (now.status === 'RECEIVED' && o.voucherId) {
+      // Sold before anyone confirmed it: the draft reserved nothing and was never
+      // sent to the ERP — drop it; the SALE is the document.
+      await this.vouchers.remove(o.voucherId).catch((err) => this.logger.warn(`drop draft ${o.voucherNumber}: ${String(err)}`));
+    } else if (now.status === 'CONFIRMED' && o.voucherId) {
+      await this.vouchers.fulfill(o.voucherId).catch((err) => this.logger.debug(`fulfil ${o.voucherNumber}: ${String(err)}`));
+    }
+    if (o.saleVoucherNumber === saleVoucherNumber) return;
+    await this.orders.update(o.id, { saleVoucherNumber });
+    await this.queuePush(o.id, 'delivered');
+    this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'DELIVERED' });
+  }
+
+  /** Mark the order's lines as owed to the store and try at once; the minute sweep retries. */
+  async queuePush(id: string, reason: 'offers' | 'edited' | 'delivered'): Promise<void> {
+    await this.orders.update(id, { pushPending: true, pushReason: reason, pushAttempts: 0, pushError: null });
+    void this.pushToStore(id);
+  }
+
+  /** Send the order's current lines (the sale's, once delivered) to the store. */
+  async pushToStore(id: string): Promise<boolean> {
+    const o = await this.orders.findOne({ where: { id } });
+    if (!o?.pushPending) return false;
+    const number = o.saleVoucherNumber ?? o.voucherNumber;
+    const v = number
+      ? await this.dataSource
+          .getRepository(VoucherHeader)
+          .findOne({ where: { voucherNumber: number }, relations: { transactions: true }, withDeleted: true })
+      : null;
+    if (!v) {
+      await this.orders.update(id, { pushPending: false, pushError: 'No voucher to send' });
+      return false;
+    }
+    const skus = await this.skuMap(v.transactions ?? []);
+    const lines = toStoreLines(v.transactions ?? [], (l) => skus.get(skuKey(l))!);
+    try {
+      await this.store.updateOrderLines(o.storeOrderId, {
+        reason: (o.pushReason as 'offers' | 'edited' | 'delivered') ?? 'edited',
+        voucherNumber: v.voucherNumber,
+        lines,
+        invoiceDiscount: Math.round(Number(v.totalDiscountValue || 0) * 1000) / 1000,
+        total: Math.round(Number(v.netTotal || 0) * 1000) / 1000,
+      });
+      await this.orders.update(id, { pushPending: false, pushError: null, pushedAt: new Date() });
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await this.orders.update(id, { pushAttempts: (o.pushAttempts ?? 0) + 1, pushError: msg.slice(0, 500) });
+      this.logger.warn(`push store order ${o.storeOrderNumber}: ${msg}`);
+      return false;
+    }
+  }
+
+  /** Every minute: the pushes the store did not take yet (at most 30 tries each). */
+  async retryPushes(): Promise<number> {
+    if (!(await this.settings.storeAppEnabled())) return 0;
+    const due = await this.orders.find({
+      where: { pushPending: true },
+      order: { updatedAt: 'ASC' },
+      take: 20,
+    });
+    let ok = 0;
+    for (const o of due) if ((o.pushAttempts ?? 0) < 30 && (await this.pushToStore(o.id))) ok++;
+    return ok;
+  }
+
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    this.sweep = setInterval(() => void this.retryPushes().catch((e) => this.logger.warn(String(e))), 60_000);
+    this.sweep.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweep) clearInterval(this.sweep);
+  }
+
+  /** Each line's ERP SKU: a unit row → its ERP SKU code; the base unit → the item number. */
+  private async skuMap(lines: Array<{ itemNumber: string; itemUnitId?: string | null }>) {
+    const unitIds = [...new Set(lines.map((l) => l.itemUnitId).filter((x): x is string => !!x))];
+    const units = unitIds.length ? await this.dataSource.getRepository(ItemUnit).find({ where: { id: In(unitIds) } }) : [];
+    const unitSku = new Map(units.map((u) => [u.id, u.erpSkuCode ?? null]));
+    const codes = [...new Set(lines.map((l) => (l.itemUnitId && unitSku.get(l.itemUnitId)) || l.itemNumber))];
+    const maps = codes.length
+      ? await this.dataSource.getRepository(ErpIdMap).find({ where: { entity: 'item', erpCode: In(codes) } })
+      : [];
+    const erpIdOf = new Map(maps.map((m) => [m.erpCode ?? '', m.erpId]));
+    const out = new Map<string, { skuCode: string; erpSkuId: string | null }>();
+    for (const l of lines) {
+      const skuCode = (l.itemUnitId && unitSku.get(l.itemUnitId)) || l.itemNumber;
+      out.set(skuKey(l), { skuCode, erpSkuId: erpIdOf.get(skuCode) ?? null });
+    }
+    return out;
   }
 
   /** The office or the salesman confirms: the draft ORDER is posted (stock reserved on his van, sent to the ERP). */
@@ -575,6 +826,8 @@ export class StoreAppService {
     return this.cancel(o.storeOrderId, userId ?? 'office', reason);
   }
 }
+
+const skuKey = (l: { itemNumber: string; itemUnitId?: string | null }) => `${l.itemNumber}|${l.itemUnitId ?? ''}`;
 
 function toSalesman(r: Rep): StoreSalesman {
   return { code: r.code!.trim(), name: r.nameAr, nameEn: r.nameEn ?? null, phone: r.phone ?? null };

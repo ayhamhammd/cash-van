@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 
 import { randomBytes } from 'crypto';
 
-import { AppSettings, LocationMode, TaxCalcMethod } from './entities/app-settings.entity';
+import { AppSettings, LocationMode, StoreOffersMode, TaxCalcMethod } from './entities/app-settings.entity';
 import { UpdateAppSettingsDto } from './dto/update-settings.dto';
 import { UpdateAccountingDto } from './dto/update-accounting.dto';
 import { UpdateJoFotaraDto } from './dto/update-jofotara.dto';
@@ -244,6 +244,13 @@ export class SettingsService {
     return row?.storeAppEnabled === true;
   }
 
+  /** Whose offers price a store-app order (docs/SPEC-store-app.md §8). */
+  async storeOffersMode(): Promise<StoreOffersMode> {
+    const row = await this.repo.findOne({ where: { id: 1 }, select: { id: true, storeOffersMode: true } });
+    const m = row?.storeOffersMode;
+    return m === 'vanflow' || m === 'both' ? m : 'store';
+  }
+
   /** The store connection as the settings screen shows it: never the key itself. */
   async getStoreApp(): Promise<StoreAppView> {
     const row = await this.requireRow();
@@ -255,12 +262,13 @@ export class SettingsService {
    * ONCE, in this response, to be pasted into the store's settings; afterwards
    * only its last four characters are.
    */
-  async updateStoreApp(dto: { baseUrl?: string; enabled?: boolean; newKey?: boolean }): Promise<StoreAppView & { key?: string }> {
+  async updateStoreApp(dto: { baseUrl?: string; enabled?: boolean; newKey?: boolean; offersMode?: StoreOffersMode }): Promise<StoreAppView & { key?: string }> {
     const row = await this.requireRow();
     if (dto.baseUrl !== undefined) {
       row.storeBaseUrl = dto.baseUrl.trim().replace(/\/+$/, '') || null;
     }
     if (dto.enabled !== undefined) row.storeAppEnabled = dto.enabled;
+    if (dto.offersMode !== undefined) row.storeOffersMode = dto.offersMode;
     let key: string | undefined;
     if (dto.newKey) {
       key = `vfs_${randomBytes(24).toString('base64url')}`;
@@ -955,6 +963,7 @@ export interface StoreAppView {
   baseUrl: string | null;
   keyLast4: string | null;
   isConfigured: boolean;
+  offersMode: StoreOffersMode;
 }
 
 function storeAppView(row: AppSettings): StoreAppView {
@@ -963,5 +972,6 @@ function storeAppView(row: AppSettings): StoreAppView {
     baseUrl: row.storeBaseUrl ?? null,
     keyLast4: row.storeKeyLast4 ?? null,
     isConfigured: !!row.storeBaseUrl && !!row.storeKeyLast4,
+    offersMode: row.storeOffersMode === 'vanflow' || row.storeOffersMode === 'both' ? row.storeOffersMode : 'store',
   };
 }

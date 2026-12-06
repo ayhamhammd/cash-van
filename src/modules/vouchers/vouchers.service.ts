@@ -334,10 +334,13 @@ export class VouchersService implements OnModuleInit {
    *   (docs/SPEC-store-app.md). It keeps the store's prices and discounts —
    *   VanFlow's offers are not applied a second time — and it is not a visit:
    *   nobody called on the customer.
+   * @param opts.storeOffers with fromStore: the manager chose VanFlow's offers
+   *   for store orders too ('vanflow' or 'both', docs/SPEC-store-app.md §8),
+   *   so they ARE applied, on top of whatever discount the lines carry.
    */
   async create(
     dto: CreateVoucherDto,
-    opts: { allowOverCreditLimit?: boolean; completedOffline?: boolean; fromStore?: boolean } = {},
+    opts: { allowOverCreditLimit?: boolean; completedOffline?: boolean; fromStore?: boolean; storeOffers?: boolean } = {},
   ): Promise<VoucherHeader> {
     // First, before anything reads the payments: a return is the customer's
     // credit, unless a salesman allowed to refund cash chose cash. See
@@ -381,7 +384,10 @@ export class VouchersService implements OnModuleInit {
     // into the dto BEFORE the voucher is built, so gifts post as real lines and
     // their stock moves. MUST run before createUnchecked (was previously dead
     // code after an early return, so offers never applied on posted sales).
-    const offerResult = opts.fromStore ? null : await this.applyOffers(dto);
+    const offerResult =
+      (opts.fromStore && !opts.storeOffers) || (await this.storeOrderSaleSkipsOffers(dto))
+        ? null
+        : await this.applyOffers(dto);
     const saleLoc = saleLocationOf(dto);
     const result = await this.createUnchecked(dto);
     // Deliberately left OUTSIDE the transaction, both of them, and both already
@@ -521,6 +527,23 @@ export class VouchersService implements OnModuleInit {
    * use major-unit decimal strings — we translate fils → JOD (÷1000) so the
    * posted voucher matches exactly what /offers/evaluate previewed.
    */
+  /**
+   * A SALE the salesman finished in the cart from a store-app order (it
+   * references the order's voucher). Its lines carry the store's prices and
+   * discounts; while the manager prices store orders with the store's offers
+   * only ('store'), VanFlow's offers stay off it, exactly as on the order.
+   */
+  private async storeOrderSaleSkipsOffers(dto: CreateVoucherDto): Promise<boolean> {
+    if (dto.transKind !== 'SALE' || !dto.referenceVoucherNumber) return false;
+    const rows: Array<{ mode: string | null }> = await this.dataSource.query(
+      `SELECT (SELECT store_offers_mode FROM app_settings WHERE id = 1) AS mode
+         FROM store_orders WHERE voucher_number = $1 LIMIT 1`,
+      [dto.referenceVoucherNumber],
+    );
+    if (!rows.length) return false;
+    return rows[0]!.mode !== 'vanflow' && rows[0]!.mode !== 'both';
+  }
+
   private async applyOffers(
     dto: CreateVoucherDto,
   ): Promise<EvaluationResult | null> {

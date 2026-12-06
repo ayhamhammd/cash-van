@@ -1,5 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsString, IsUrl, MaxLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, IsUrl, MaxLength, ValidateIf } from 'class-validator';
+
+import { STORE_OFFERS_MODES, type StoreOffersMode } from '../entities/app-settings.entity';
 
 /** PATCH /settings/store-app — the store connection (docs/SPEC-store-app.md). */
 export class UpdateStoreAppDto {
@@ -15,6 +17,14 @@ export class UpdateStoreAppDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @ApiPropertyOptional({
+    enum: STORE_OFFERS_MODES,
+    description: "Whose offers price store orders: 'store' (the store's discounts), 'vanflow' (VanFlow's offers instead) or 'both' (stacked).",
+  })
+  @IsOptional()
+  @IsIn(STORE_OFFERS_MODES)
+  offersMode?: StoreOffersMode;
 
   @ApiPropertyOptional({ description: 'Issue a new shared key (shown once in the response). The old key stops working.' })
   @IsOptional()

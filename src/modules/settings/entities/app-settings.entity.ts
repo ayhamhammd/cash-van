@@ -10,6 +10,10 @@ export type TaxCalcMethod = 'INCLUSIVE' | 'EXCLUSIVE';
 export const LOCATION_MODES = ['FLAT', 'TREE'] as const;
 export type LocationMode = (typeof LOCATION_MODES)[number];
 
+/** Whose offers price a store-app order. */
+export type StoreOffersMode = 'store' | 'vanflow' | 'both';
+export const STORE_OFFERS_MODES: StoreOffersMode[] = ['store', 'vanflow', 'both'];
+
 @Entity({ name: 'app_settings' })
 export class AppSettings {
   /** Single-row table — id is always 1 (enforced by CHECK constraint at DB level). */
@@ -122,6 +126,14 @@ export class AppSettings {
    */
   @Column({ name: 'store_app_enabled', type: 'boolean', default: false })
   storeAppEnabled!: boolean;
+
+  /**
+   * Whose offers price a store-app order (docs/SPEC-store-app.md §8):
+   * 'store' — the store's discounts only (default); 'vanflow' — VanFlow's
+   * offers instead; 'both' — the store's discounts, then VanFlow's on top.
+   */
+  @Column({ name: 'store_offers_mode', type: 'text', default: 'store' })
+  storeOffersMode!: StoreOffersMode;
 
   /** The store backend's origin, e.g. https://api.store.example.com — VanFlow calls it to activate customers. */
   @Column({ name: 'store_base_url', type: 'text', nullable: true })

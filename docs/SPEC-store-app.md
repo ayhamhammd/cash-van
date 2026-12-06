@@ -1,6 +1,6 @@
 # The customers' store app (7StorePlace) connected to VanFlow
 
-Status: phase 1 (backend + dashboard) — 2026-12-06.
+Status: phases 1–3 (backend, dashboard, phone; offers, editing, selling from the cart) — 2026-12-06.
 
 ## 1. What it does
 
@@ -98,6 +98,47 @@ fulfilled. `store-order.created` / `.changed` also reach his phone (`emitToRep`)
 Fulfilling an order that a SALE already references only releases its reservation: the SALE took the
 goods off the van. (Before, the dashboard's *Convert to sale* took them off twice.)
 
-## 7. Not built
+## 8. Offers, editing, selling from the cart (phase 3)
+
+**Whose offers.** `app_settings.store_offers_mode` (`PATCH /settings/store-app {offersMode}`, Settings →
+Program features → Store app → *Store order offers*):
+
+| Mode | A store order's lines |
+|---|---|
+| `store` (default) | the store's prices and discounts, as the customer saw them; VanFlow's offers stay off |
+| `vanflow` | the store's discounts dropped; VanFlow's offers price it (`vouchers.create {fromStore, storeOffers}`) |
+| `both` | the store's discounts kept, VanFlow's offers added on top (they add to the line discount) |
+
+When VanFlow's offers change an order, its lines go back to the store (below), so the customer's app shows
+the price they will pay. A SALE made from a store order follows the same mode (`storeOrderSaleSkipsOffers`).
+
+**Editing** — `PUT /store-orders/:id/lines {lines: [{itemNumber, itemUnitId?, quantity}]}`, only while
+`RECEIVED`. VanFlow rebuilds the draft ORDER from the new lines (same salesman, van, note; every create rule
+again) and deletes the old draft. A SKU the customer ordered keeps the store's price and its per-unit store
+discount (scaled to the new quantity); a SKU the salesman added takes VanFlow's price. Gift lines are never
+sent — offers recompute them. `store_orders.edited_at / edit_count`.
+
+**Selling from the cart.** FlowVan opens the order in the SALE screen's cart (*Open in cart and sell*), or
+for an edit (*Edit order*). The cart starts from each line's store price and `storeDiscount` (the store's
+share only — VanFlow's offers are evaluated again in the cart and on the server). The SALE carries
+`referenceVoucherNumber` = the order's voucher; when it posts (`erp.voucher.posted`) the order is completed:
+a waiting order's draft is dropped (it reserved nothing, never reached the ERP), a confirmed one is
+fulfilled (hold released — the SALE took the goods). `store_orders.sale_voucher_number` marks it
+`DELIVERED`. The one-tap deliver goes through the same step.
+
+**Lines back to the store.** On an edit, VanFlow offers, or a delivery, VanFlow calls
+
+| Call | Body |
+|---|---|
+| `POST /integration/vanflow/orders/:storeOrderId/lines` (store) | `{ reason: offers\|edited\|delivered, voucherNumber, lines: [{ erpSkuId, skuCode, name, quantity, unitPrice, discount, free }], invoiceDiscount, total }` |
+
+The store replaces the order's items and totals with VanFlow's (no re-pricing; its own fees stay) and adds
+a history line the customer sees. Queued in `store_orders.push_*`, tried at once and every minute after
+(at most 30 tries); the order detail shows `storeUpdate {pending, reason, error, pushedAt}`.
+
+The detail answer adds `editable`, `offersMode`, `editCount`, and per line `itemUnitId`, `unitCode`,
+`free`, `storeDiscount`.
+
+## 9. Not built
 
 - Price differences: the store's price is taken as given; VanFlow does not re-price.

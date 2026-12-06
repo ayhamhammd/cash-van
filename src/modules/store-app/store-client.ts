@@ -2,6 +2,7 @@ import { BadGatewayException, BadRequestException, Injectable, Logger } from '@n
 
 import { SettingsService } from '../settings/settings.service';
 import { STORE_KEY_HEADER } from './store-integration.guard';
+import type { StoreOrderLineOut } from './store-order-mapping';
 
 const TIMEOUT_MS = 15_000;
 
@@ -47,6 +48,26 @@ export class StoreClient {
 
   deactivate(customerNumber: string): Promise<{ ok: boolean }> {
     return this.call<{ ok: boolean }>('POST', '/integration/vanflow/customers/deactivate', { customerNumber });
+  }
+
+  /**
+   * The order's lines changed in VanFlow — the salesman edited it, VanFlow's
+   * offers priced it, or he sold something different from the cart. The store
+   * replaces the order's lines and total so the customer sees what will arrive.
+   */
+  updateOrderLines(
+    storeOrderId: string,
+    body: {
+      reason: 'offers' | 'edited' | 'delivered';
+      voucherNumber: string | null;
+      lines: StoreOrderLineOut[];
+      /** Header-level discount (VanFlow invoice offers), JOD. */
+      invoiceDiscount: number;
+      /** What the customer pays for the goods, JOD (lines − discounts), before the store's own fees. */
+      total: number;
+    },
+  ): Promise<{ ok: boolean; revision?: number }> {
+    return this.call('POST', `/integration/vanflow/orders/${encodeURIComponent(storeOrderId)}/lines`, body);
   }
 
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
