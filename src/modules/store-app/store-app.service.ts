@@ -492,6 +492,17 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
             phone: c.storeAppPhone || c.phone || null,
             latitude: c.latitude ?? null,
             longitude: c.longitude ?? null,
+            // What the salesman needs before he goes: where, who, and how they pay.
+            phoneOnFile: c.phone ?? null,
+            appPhone: c.storeAppPhone ?? null,
+            address: c.addressAr ?? null,
+            city: c.city ?? null,
+            area: await this.areaName(c.areaId ?? null),
+            customerType: c.customerType ?? null,
+            creditLimit: c.creditLimit ?? null,
+            balance: (Number(c.totalDebt || 0) - Number(c.totalCredit || 0)).toFixed(3),
+            creditHold: c.creditHold === true,
+            paymentTerms: c.paymentTerms ?? null,
           }
         : { id: null, customerNumber: o.customerNumber, name: o.customerNumber, phone: null, latitude: null, longitude: null },
       salesman: rep?.code ? toSalesman(rep) : null,
@@ -513,6 +524,15 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       cancelledBy: o.cancelledBy ?? null,
       lines: await this.detailLines(o, v?.transactions ?? []),
     };
+  }
+
+  private async areaName(areaId: string | null): Promise<string | null> {
+    if (!areaId) return null;
+    const rows: Array<{ name: string | null }> = await this.dataSource.query(
+      `SELECT name_ar AS name FROM customer_areas WHERE id = $1 LIMIT 1`,
+      [areaId],
+    );
+    return rows[0]?.name ?? null;
   }
 
   /**
