@@ -163,9 +163,11 @@ async function main() {
     changed.push(cw);
     const cwd = await detail(cw.id);
     const owner = await call('GET', `/vouchers/${cwd.voucherId}`);
+    // The phone's sale draws on the salesman's van — the store the order's lines name.
+    const van = (owner.transactions || []).find((t) => t.storeNumber)?.storeNumber;
     const saleLines = cwd.lines.filter((l) => !l.free).map((l) => ({
       itemNumber: l.itemNumber, itemName: l.itemName, itemQty: l.quantity, unitPrice: l.unitPrice,
-      discountValue: l.storeDiscount, ...(l.itemUnitId ? { itemUnitId: l.itemUnitId } : {}),
+      discountValue: l.storeDiscount, ...(van ? { storeNumber: van } : {}), ...(l.itemUnitId ? { itemUnitId: l.itemUnitId } : {}),
     }));
     const sale1 = await call('POST', '/vouchers', {
       transKind: 'SALE', userCode: owner.userCode, customerNumber: CUSTOMER,
@@ -186,7 +188,7 @@ async function main() {
     const sale2 = await call('POST', '/vouchers', {
       transKind: 'SALE', userCode: owner.userCode, customerNumber: CUSTOMER,
       referenceVoucherNumber: cc.voucherNumber, isPosted: true,
-      transactions: [{ itemNumber: one.itemNumber, itemName: one.itemName, itemQty: '5', unitPrice: one.unitPrice, discountValue: '0' }],
+      transactions: [{ itemNumber: one.itemNumber, itemName: one.itemName, itemQty: '5', unitPrice: one.unitPrice, discountValue: '0', ...(van ? { storeNumber: van } : {}) }],
       payments: [{ paymentType: 'CREDIT', amount: '0' }],
     });
     await sleep(1500);
