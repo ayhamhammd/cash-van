@@ -10,6 +10,7 @@ import {
 } from 'class-validator';
 
 import { VAN_REPORT_TYPES } from '../van-report-layouts';
+import { VAN_DOCUMENT_TYPES } from '../van-document-layouts';
 
 /** Every document the designer can lay out. Mirrors the frontend DocumentType. */
 export const DOCUMENT_TYPES = [
@@ -44,6 +45,8 @@ export const DOCUMENT_TYPES = [
   'BARCODE_LABEL',
   // The salesman app's reports — fixed copies in van-report-layouts.ts.
   ...VAN_REPORT_TYPES,
+  // …and its documents (van-document-layouts.ts).
+  ...VAN_DOCUMENT_TYPES,
 ] as const;
 export type DocumentType = (typeof DOCUMENT_TYPES)[number];
 
@@ -98,12 +101,22 @@ export class ResolveInvoiceTemplateQueryDto {
   @IsString()
   @MaxLength(64)
   branchId?: string;
+
+  @ApiPropertyOptional({ enum: PAPER_SIZES, description: 'Roll or sheet — the salesman app keeps one template per paper.' })
+  @IsOptional()
+  @IsIn(PAPER_SIZES)
+  paperSize?: PaperSize;
 }
 
 export class BuiltinInvoiceTemplateQueryDto {
   @ApiProperty({ enum: DOCUMENT_TYPES })
   @IsIn(DOCUMENT_TYPES)
   documentType!: DocumentType;
+
+  @ApiPropertyOptional({ enum: PAPER_SIZES, description: 'Roll or sheet — the salesman app keeps one template per paper.' })
+  @IsOptional()
+  @IsIn(PAPER_SIZES)
+  paperSize?: PaperSize;
 }
 
 export class ListInvoiceTemplatesQueryDto {

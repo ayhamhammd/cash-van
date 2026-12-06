@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { InvoiceTemplatesService, assertLayoutShape, toBuiltin } from './invoice-templates.service';
+import { InvoiceTemplatesService, VAN_FIXED_COPIES, assertLayoutShape, toBuiltin } from './invoice-templates.service';
 import { VAN_REPORT_LAYOUTS, VAN_REPORT_TYPES } from './van-report-layouts';
+import { VAN_DOCUMENT_LAYOUTS, VAN_DOCUMENT_THERMAL_LAYOUTS, VAN_DOCUMENT_TYPES } from './van-document-layouts';
 
 /**
  * The fallback chain and the "one global default" rule, exercised against a
@@ -114,6 +115,73 @@ describe('InvoiceTemplatesService', () => {
       const r = await svc.resolve('VAN_SALES_REPORT');
       expect(r.id).toBeNull();
       expect(r.paperSize).toBe('A4');
+    });
+  });
+
+  describe('salesman document fixed copies', () => {
+    it('every document is an A4 page that stays inside the printable width', () => {
+      for (const t of VAN_DOCUMENT_TYPES) {
+        const b = toBuiltin(t);
+        expect(b.paperSize).toBe('A4');
+        expect(b.name).toContain('النسخة الثابتة');
+        const els = b.layout.elements as Array<{ x: number; width: number; id: string }>;
+        for (const e of els) expect(e.x + e.width).toBeLessThanOrEqual(190.01);
+        expect(new Set(els.map((e) => e.id)).size).toBe(els.length);
+        expect(() => assertLayoutShape(b.layout)).not.toThrow();
+      }
+    });
+
+    it('invoices, orders and delivery notes list their lines; the receipt has none', () => {
+      const tables = (t: (typeof VAN_DOCUMENT_TYPES)[number]) =>
+        (VAN_DOCUMENT_LAYOUTS[t].elements as Array<{ type: string; props: { columns?: Array<{ width: number }> } }>)
+          .filter((e) => e.type === 'REPORT_TABLE');
+      for (const t of ['VAN_SALE_INVOICE', 'VAN_RETURN_INVOICE', 'VAN_ORDER', 'VAN_DELIVERY_NOTE'] as const) {
+        const [table] = tables(t);
+        expect(table.props.columns!.reduce((a, c) => a + c.width, 0)).toBe(190);
+      }
+      expect(tables('VAN_RECEIPT')).toHaveLength(0);
+    });
+  });
+
+  describe('ready templates for the salesman app', () => {
+    it('every document has a roll copy and an A4 copy, each inside its paper', () => {
+      for (const t of VAN_DOCUMENT_TYPES) {
+        const roll = toBuiltin(t, 'THERMAL_80');
+        expect(roll.paperSize).toBe('THERMAL_80');
+        expect((roll.layout.layout as { width: number }).width).toBe(80);
+        for (const e of roll.layout.elements as Array<{ x: number; width: number; props: { color?: string } }>) {
+          expect(e.x + e.width).toBeLessThanOrEqual(74.01);
+          // The head prints 1-bit: anything but black is speckle.
+          if (e.props.color) expect(e.props.color).toBe('#000000');
+        }
+        expect(toBuiltin(t, 'A4').paperSize).toBe('A4');
+        expect(VAN_DOCUMENT_THERMAL_LAYOUTS[t]).not.toBe(VAN_DOCUMENT_LAYOUTS[t]);
+      }
+    });
+
+    it('seeds only the copies that are missing, as global defaults', async () => {
+      const existing = [{ documentType: 'VAN_SALE_INVOICE', paperSize: 'A4', branchId: null }];
+      const saved: Array<Record<string, unknown>> = [];
+      const repo = {
+        findOne: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          existing.find((r) => r.documentType === where.documentType && r.paperSize === where.paperSize) ?? null),
+        create: jest.fn((x: Record<string, unknown>) => x),
+        save: jest.fn(async (x: Record<string, unknown>) => { saved.push(x); return x; }),
+      };
+      const em = { query: jest.fn(), getRepository: () => repo };
+      const svc = new InvoiceTemplatesService({ manager: { transaction: (cb: (e: unknown) => unknown) => cb(em) } } as never);
+      expect(await svc.seedVanTemplates()).toBe(VAN_FIXED_COPIES.length - 1);
+      expect(saved.every((r) => r.isDefault === true && r.branchId === null)).toBe(true);
+      expect(saved.some((r) => r.documentType === 'VAN_SALE_INVOICE' && r.paperSize === 'A4')).toBe(false);
+      expect(saved.some((r) => r.documentType === 'VAN_SALE_INVOICE' && r.paperSize === 'THERMAL_80')).toBe(true);
+    });
+
+    it('resolves the roll and the sheet separately', async () => {
+      const roll = { id: 'r', documentType: 'VAN_SALE_INVOICE', branchId: null, isDefault: true, paperSize: 'THERMAL_80' };
+      const sheet = { id: 's', documentType: 'VAN_SALE_INVOICE', branchId: null, isDefault: true, paperSize: 'A4' };
+      const { svc } = build([roll, sheet]);
+      expect((await svc.resolve('VAN_SALE_INVOICE', undefined, 'A4')).id).toBe('s');
+      expect((await svc.resolve('VAN_SALE_INVOICE', undefined, 'THERMAL_80')).id).toBe('r');
     });
   });
 });

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 
@@ -15,6 +15,44 @@ import {
   BUILTIN_SCALE_LABEL,
 } from './builtin-layouts';
 import { VAN_REPORT_LAYOUTS, VAN_REPORT_TITLES, isVanReport } from './van-report-layouts';
+import {
+  VAN_DOCUMENT_LAYOUTS,
+  VAN_DOCUMENT_THERMAL_LAYOUTS,
+  VAN_DOCUMENT_TITLES,
+  VAN_DOCUMENT_TYPES,
+  isVanDocument,
+} from './van-document-layouts';
+import { VAN_REPORT_TYPES } from './van-report-layouts';
+
+/** True for the salesman app's types: their default is per paper size. */
+export function isVanType(t: string): boolean {
+  return isVanReport(t) || isVanDocument(t);
+}
+
+/**
+ * The salesman app's fixed copy of a document type on a paper, if it has one.
+ * Documents come on the roll and on A4; reports on A4 only.
+ */
+function vanFixed(t: string, paper: PaperSize): { title: string; paper: PaperSize; layout: Record<string, unknown> } | null {
+  if (isVanReport(t)) return { title: VAN_REPORT_TITLES[t].ar, paper: 'A4', layout: VAN_REPORT_LAYOUTS[t] };
+  if (isVanDocument(t)) {
+    return paper === 'THERMAL_80'
+      ? { title: VAN_DOCUMENT_TITLES[t].ar, paper, layout: VAN_DOCUMENT_THERMAL_LAYOUTS[t] }
+      : { title: VAN_DOCUMENT_TITLES[t].ar, paper: 'A4', layout: VAN_DOCUMENT_LAYOUTS[t] };
+  }
+  return null;
+}
+
+/** Every (type, paper) the salesman app prints — what is seeded as a ready template. */
+export const VAN_FIXED_COPIES: Array<{ documentType: DocumentType; paperSize: PaperSize }> = [
+  ...VAN_DOCUMENT_TYPES.flatMap((documentType) => [
+    { documentType, paperSize: 'THERMAL_80' as PaperSize },
+    { documentType, paperSize: 'A4' as PaperSize },
+  ]),
+  ...VAN_REPORT_TYPES.map((documentType) => ({ documentType, paperSize: 'A4' as PaperSize })),
+];
+
+const paperLabel = (p: PaperSize) => (p === 'THERMAL_80' ? 'حراري' : p);
 
 const SPECIAL_LABEL_LAYOUTS: Partial<Record<DocumentType, Record<string, unknown>>> = {
   SCALE_LABEL: BUILTIN_SCALE_LABEL,
@@ -39,18 +77,17 @@ export interface BuiltinTemplate {
 }
 
 export function toBuiltin(documentType: DocumentType, paperSize: PaperSize = 'A4'): BuiltinTemplate {
-  const van = isVanReport(documentType);
+  const van = vanFixed(documentType, paperSize);
   return {
     id: null,
-    name: van ? `${VAN_REPORT_TITLES[documentType].ar} — النسخة الثابتة` : 'Built-in Default',
+    name: van ? `${van.title} — ${paperLabel(van.paper)} — النسخة الثابتة` : 'Built-in Default',
     documentType,
-    // A salesman report's fixed copy is an A4 sheet whatever was asked for.
-    paperSize: van ? 'A4' : SPECIAL_LABEL_PAPER[documentType] ?? paperSize,
+    paperSize: van ? van.paper : SPECIAL_LABEL_PAPER[documentType] ?? paperSize,
     isDefault: true,
     branchId: null,
     // A fresh copy each time: the designer edits what it is handed.
     layout: van
-      ? structuredClone(VAN_REPORT_LAYOUTS[documentType])
+      ? structuredClone(van.layout)
       : SPECIAL_LABEL_LAYOUTS[documentType] ?? BUILTIN_INVOICE,
     createdAt: null,
     updatedAt: null,
@@ -73,7 +110,9 @@ export function assertLayoutShape(layout: Record<string, unknown>): void {
 }
 
 @Injectable()
-export class InvoiceTemplatesService {
+export class InvoiceTemplatesService implements OnModuleInit {
+  private readonly log = new Logger(InvoiceTemplatesService.name);
+
   constructor(
     @InjectRepository(InvoiceTemplate)
     private readonly templates: Repository<InvoiceTemplate>,
@@ -98,23 +137,69 @@ export class InvoiceTemplatesService {
    *   2. global default (branchId null, isDefault true)
    *   3. built-in layout
    */
-  async resolve(documentType: DocumentType, branchId?: string): Promise<InvoiceTemplate | BuiltinTemplate> {
+  async resolve(
+    documentType: DocumentType,
+    branchId?: string,
+    paperSize?: PaperSize,
+  ): Promise<InvoiceTemplate | BuiltinTemplate> {
+    // The salesman app asks for a paper: its roll and its A4 sheet are two templates.
+    const paper = paperSize && isVanType(documentType) ? { paperSize } : {};
     if (branchId) {
-      const pinned = await this.templates.findOne({ where: { documentType, branchId } });
+      const pinned = await this.templates.findOne({ where: { documentType, branchId, ...paper } });
       if (pinned) return pinned;
     }
     const def = await this.templates.findOne({
-      where: { documentType, isDefault: true, branchId: IsNull() },
+      where: { documentType, isDefault: true, branchId: IsNull(), ...paper },
     });
     if (def) return def;
-    return toBuiltin(documentType);
+    return toBuiltin(documentType, paperSize);
+  }
+
+  /**
+   * Every document and report the salesman app prints gets a READY template —
+   * its fixed copy, saved as the global default for its paper — so the office
+   * opens and edits a real template instead of building one from nothing.
+   * Only what is missing is added: an edited template is never overwritten.
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      const added = await this.seedVanTemplates();
+      if (added) this.log.log(`Seeded ${added} salesman print template(s)`);
+    } catch (err) {
+      // Printing still works from the built-in copies; never block startup on this.
+      this.log.warn(`Could not seed salesman print templates: ${(err as Error).message}`);
+    }
+  }
+
+  async seedVanTemplates(): Promise<number> {
+    return this.templates.manager.transaction(async (em) => {
+      // One instance seeds at a time (several app replicas start together).
+      await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['invoice_templates.van_seed']);
+      const repo = em.getRepository(InvoiceTemplate);
+      let added = 0;
+      for (const { documentType, paperSize } of VAN_FIXED_COPIES) {
+        const exists = await repo.findOne({ where: { documentType, paperSize, branchId: IsNull() } });
+        if (exists) continue;
+        const b = toBuiltin(documentType, paperSize);
+        await repo.save(repo.create({
+          name: b.name.replace(' — النسخة الثابتة', ''),
+          documentType,
+          paperSize,
+          isDefault: true,
+          branchId: null,
+          layout: b.layout,
+        }));
+        added++;
+      }
+      return added;
+    });
   }
 
   async create(dto: CreateInvoiceTemplateDto): Promise<InvoiceTemplate> {
     assertLayoutShape(dto.layout);
     const branchId = dto.branchId || null;
     if (dto.isDefault && !branchId) {
-      await this.clearGlobalDefault(dto.documentType);
+      await this.clearGlobalDefault(dto.documentType, dto.paperSize ?? 'A4');
     }
     return this.templates.save(
       this.templates.create({
@@ -135,7 +220,7 @@ export class InvoiceTemplatesService {
     const nextBranch = dto.branchId === undefined ? existing.branchId : dto.branchId || null;
     const becomesDefault = dto.isDefault === true && !existing.isDefault;
     if (becomesDefault && !nextBranch) {
-      await this.clearGlobalDefault(existing.documentType as DocumentType);
+      await this.clearGlobalDefault(existing.documentType as DocumentType, (dto.paperSize ?? existing.paperSize) as PaperSize);
     }
     if (dto.name !== undefined) existing.name = dto.name;
     if (dto.paperSize !== undefined) existing.paperSize = dto.paperSize;
@@ -150,10 +235,10 @@ export class InvoiceTemplatesService {
     if (!res.affected) throw new NotFoundException(`Template ${id} not found`);
   }
 
-  /** Only one global default per document type. */
-  private async clearGlobalDefault(documentType: DocumentType): Promise<void> {
+  /** Only one global default per document type — per paper, for the salesman app's types. */
+  private async clearGlobalDefault(documentType: DocumentType, paperSize: PaperSize): Promise<void> {
     await this.templates.update(
-      { documentType, isDefault: true, branchId: IsNull() },
+      { documentType, isDefault: true, branchId: IsNull(), ...(isVanType(documentType) ? { paperSize } : {}) },
       { isDefault: false },
     );
   }

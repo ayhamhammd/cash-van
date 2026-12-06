@@ -59,7 +59,7 @@ export class InvoiceTemplatesController {
   })
   @ApiOkResponse({ description: 'The template to render' })
   resolve(@Query() q: ResolveInvoiceTemplateQueryDto) {
-    return this.templates.resolve(q.documentType, q.branchId);
+    return this.templates.resolve(q.documentType, q.branchId, q.paperSize);
   }
 
   @Get('builtin')
@@ -69,7 +69,7 @@ export class InvoiceTemplatesController {
   })
   @ApiOkResponse({ description: 'The built-in template (id null)' })
   builtin(@Query() q: BuiltinInvoiceTemplateQueryDto) {
-    return toBuiltin(q.documentType);
+    return toBuiltin(q.documentType, q.paperSize);
   }
 
   @Get(':id')
