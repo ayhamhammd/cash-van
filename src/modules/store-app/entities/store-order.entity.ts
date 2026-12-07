@@ -25,6 +25,10 @@ export class StoreOrder {
   customerNumber!: string;
 
   /** The salesman it went to (the customer's salesman when it arrived). */
+  /** An order from an app customer VanFlow does not know yet: it went under "عميل المتجر" (§10). */
+  @Column({ name: 'app_customer_id', type: 'uuid', nullable: true })
+  appCustomerId!: string | null;
+
   @Column({ name: 'rep_id', type: 'uuid', nullable: true })
   repId?: string | null;
 

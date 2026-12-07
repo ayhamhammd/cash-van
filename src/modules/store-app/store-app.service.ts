@@ -26,6 +26,8 @@ import { VouchersService } from '../vouchers/vouchers.service';
 import { CreateVoucherDto } from '../vouchers/dto/create-voucher.dto';
 import { StoreOrder } from './entities/store-order.entity';
 import { StoreClient } from './store-client';
+import { StoreAppCustomer } from './entities/store-app-customer.entity';
+import { StoreAppCustomersService } from './store-app-customers.service';
 import {
   ResolvedSku,
   STORE_ORDER_STATUS_SQL,
@@ -50,7 +52,10 @@ export interface StoreSalesman {
 export interface CreateStoreOrderInput {
   storeOrderId: string;
   storeOrderNumber: string;
-  customerNumber: string;
+  /** A linked customer… */
+  customerNumber?: string;
+  /** …or an app customer VanFlow does not know yet (§10). */
+  storeUserId?: string;
   note?: string | null;
   address?: string | null;
   total?: number;
@@ -95,6 +100,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: SettingsService,
     private readonly store: StoreClient,
     private readonly events: EventEmitter2,
+    private readonly appCustomers: StoreAppCustomersService,
   ) {}
 
   // ── Feature switch ────────────────────────────────────────────────────────
@@ -223,8 +229,31 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     const existing = await this.orders.findOne({ where: { storeOrderId: input.storeOrderId } });
     if (existing) return this.statusOf(existing);
 
-    const c = await this.activeCustomer(input.customerNumber);
-    const rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+    // A linked customer, or an app customer: under "عميل المتجر" until the salesman
+    // creates them as a customer (§10), with their own salesman either way.
+    let c: Customer;
+    let rep: Rep | null;
+    let app: StoreAppCustomer | null = null;
+    if (input.customerNumber) {
+      c = await this.activeCustomer(input.customerNumber);
+      rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+    } else if (input.storeUserId) {
+      app = await this.appCustomers.byStoreUser(input.storeUserId);
+      if (!app) {
+        throw new NotFoundException({ code: 'APP_CUSTOMER_UNKNOWN', message: 'The customer has not picked a salesman yet.' });
+      }
+      const real = app.customerId ? await this.customers.findOne({ where: { id: app.customerId } }) : null;
+      if (real) {
+        c = real;
+        app = null;
+      } else {
+        c = await this.appCustomers.walkInCustomer();
+      }
+      const repId = real?.repId ?? (app?.repId ?? null);
+      rep = repId ? await this.reps.findOne({ where: { id: repId } }) : null;
+    } else {
+      throw new BadRequestException({ code: 'NO_CUSTOMER', message: 'An order needs customerNumber or storeUserId.' });
+    }
     if (!rep?.userId) {
       throw new ConflictException({ code: 'NO_SALESMAN', message: 'The customer has no salesman yet — pick one in the app first.' });
     }
@@ -249,7 +278,12 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       lines.push({ ...line, storeNumber });
     }
 
-    const note = [`طلب تطبيق المتجر رقم ${input.storeOrderNumber}`, input.note?.trim(), input.address?.trim()]
+    const note = [
+      `طلب تطبيق المتجر رقم ${input.storeOrderNumber}`,
+      app ? `عميل التطبيق: ${app.name} · ${app.phone}` : null,
+      input.note?.trim(),
+      input.address?.trim(),
+    ]
       .filter(Boolean)
       .join(' — ')
       .slice(0, 2000);
@@ -269,6 +303,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
         storeOrderId: input.storeOrderId,
         storeOrderNumber: input.storeOrderNumber,
         customerNumber: c.customerNumber,
+        appCustomerId: app?.id ?? null,
         repId: rep.id,
         voucherId: voucher.id,
         voucherNumber: voucher.voucherNumber,
@@ -279,13 +314,13 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       }),
     );
 
-    const who = c.nameAr || c.customerName;
+    const who = app ? `عميل التطبيق – ${app.name}` : c.nameAr || c.customerName;
     const notice = {
       kind: 'store-order.created',
       titleAr: 'طلب جديد من تطبيق المتجر',
       titleEn: 'New order from the store app',
       bodyAr: `${who} · طلب ${input.storeOrderNumber}`,
-      bodyEn: `${c.nameEn || c.customerName} · order ${input.storeOrderNumber}`,
+      bodyEn: `${app ? `App customer – ${app.name}` : c.nameEn || c.customerName} · order ${input.storeOrderNumber}`,
       refType: 'store-order',
       refId: row.id,
     };
@@ -431,6 +466,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     const base = `FROM store_orders so
       LEFT JOIN voucher_headers vh ON vh.id = so.voucher_id
       LEFT JOIN customers c ON c.customer_number = so.customer_number
+      LEFT JOIN store_app_customers sac ON sac.id = so.app_customer_id
       LEFT JOIN reps r ON r.id = so.rep_id
       LEFT JOIN voucher_headers sv ON sv.voucher_number = so.sale_voucher_number AND sv.trans_kind = 'SALE'
       LEFT JOIN users su ON su.user_number = sv.user_code
@@ -451,7 +487,9 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     const items: Array<Record<string, unknown>> = await this.dataSource.query(
       `SELECT * FROM (
          SELECT so.id, so.store_order_id AS "storeOrderId", so.store_order_number AS "storeOrderNumber",
-                so.customer_number AS "customerNumber", COALESCE(c.name_ar, c.customer_name) AS "customerName",
+                so.customer_number AS "customerNumber",
+                COALESCE('عميل التطبيق – ' || sac.name, c.name_ar, c.customer_name) AS "customerName",
+                so.app_customer_id AS "appCustomerId",
                 c.id AS "customerId", so.rep_id AS "repId", r.name_ar AS "repName", r.code AS "repCode",
                 so.voucher_id AS "voucherId", so.voucher_number AS "voucherNumber", so.total,
                 vh.net_total AS "voucherTotal", so.customer_note AS "customerNote", so.address,
@@ -502,6 +540,9 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
           .findOne({ where: { id: o.voucherId }, relations: { transactions: true }, withDeleted: true })
       : null;
     const c = await this.customers.findOne({ where: { customerNumber: o.customerNumber } });
+    const appCustomer = o.appCustomerId
+      ? await this.dataSource.getRepository(StoreAppCustomer).findOne({ where: { id: o.appCustomerId } })
+      : null;
     const rep = o.repId ? await this.reps.findOne({ where: { id: o.repId } }) : null;
     const sale = v
       ? await this.dataSource
@@ -514,7 +555,39 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       storeOrderNumber: o.storeOrderNumber,
       status: storeOrderStatus({ cancelledAt: o.cancelledAt, saleVoucherNumber: o.saleVoucherNumber, voucher: v }),
       createdAt: o.createdAt,
-      customer: c
+      // Not created as a customer yet: who they are comes from the app (§10).
+      appCustomer: appCustomer
+        ? {
+            id: appCustomer.id,
+            name: appCustomer.name,
+            phone: appCustomer.phone,
+            address: appCustomer.address,
+            city: appCustomer.city,
+            latitude: appCustomer.latitude,
+            longitude: appCustomer.longitude,
+            converted: !!appCustomer.convertedAt,
+          }
+        : null,
+      customer: appCustomer
+        ? {
+            id: c?.id ?? null,
+            customerNumber: o.customerNumber,
+            name: `عميل التطبيق – ${appCustomer.name}`,
+            phone: appCustomer.phone,
+            latitude: appCustomer.latitude,
+            longitude: appCustomer.longitude,
+            phoneOnFile: null,
+            appPhone: appCustomer.phone,
+            address: appCustomer.address,
+            city: appCustomer.city,
+            area: null,
+            customerType: null,
+            creditLimit: null,
+            balance: null,
+            creditHold: false,
+            paymentTerms: null,
+          }
+        : c
         ? {
             id: c.id,
             customerNumber: c.customerNumber,

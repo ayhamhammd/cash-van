@@ -3,8 +3,9 @@ import { ApiHeader, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger
 
 import { Public } from '../../common/decorators/public.decorator';
 import { SettingsService } from '../settings/settings.service';
-import { CancelStoreOrderDto, CreateStoreOrderDto, SetStoreSalesmanDto } from './dto/store-app.dto';
+import { CancelStoreOrderDto, ClaimStoreCustomerDto, CreateStoreOrderDto, SetStoreSalesmanDto, UpsertAppCustomerDto } from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
+import { StoreAppCustomersService } from './store-app-customers.service';
 import { STORE_KEY_HEADER, StoreIntegrationGuard } from './store-integration.guard';
 
 /**
@@ -21,6 +22,7 @@ export class StoreIntegrationController {
   constructor(
     private readonly service: StoreAppService,
     private readonly settings: SettingsService,
+    private readonly appCustomers: StoreAppCustomersService,
   ) {}
 
   @Get('ping')
@@ -35,6 +37,22 @@ export class StoreIntegrationController {
   @ApiOkResponse({ description: '{ items: [{ code, name, nameEn, phone }] }' })
   async salesmen() {
     return { items: await this.service.salesmen() };
+  }
+
+  // ── §10: customers who signed up in the app on their own ──────────────────
+
+  @Post('customers/claim')
+  @ApiOperation({ summary: 'The same phone is the same customer: link the app account to the VanFlow customer with this verified phone' })
+  @ApiOkResponse({ description: '{ customerNumber, erpCustomerId, erpCustomerCode, name, salesman } — 404 when no (or more than one) customer has it' })
+  claim(@Body() dto: ClaimStoreCustomerDto) {
+    return this.appCustomers.claimByPhone(dto.phone);
+  }
+
+  @Put('app-customers/:storeUserId')
+  @ApiOperation({ summary: 'An app customer VanFlow does not know picked a salesman (shows on his phone; orders go under "عميل المتجر")' })
+  @ApiOkResponse({ description: '{ appCustomerId, customerNumber | null, salesman }' })
+  upsertAppCustomer(@Param('storeUserId') storeUserId: string, @Body() dto: UpsertAppCustomerDto) {
+    return this.appCustomers.upsert(storeUserId, dto);
   }
 
   @Get('customers/:customerNumber')

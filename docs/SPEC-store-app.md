@@ -139,6 +139,33 @@ a history line the customer sees. Queued in `store_orders.push_*`, tried at once
 The detail answer adds `editable`, `offersMode`, `editCount`, and per line `itemUnitId`, `unitCode`,
 `free`, `storeDiscount`.
 
+## 10. Customers who signed up in the app on their own
+
+A store account that VanFlow never activated still reaches a salesman:
+
+1. **Same phone = same customer.** The store asks `POST /integration/store/customers/claim
+   {phone}` with the account's (verified) phone. Exactly one active customer with that phone — or
+   whose app was activated with it — is that customer: VanFlow switches it on for the store app and
+   answers `{customerNumber, erpCustomerId, erpCustomerCode, name, salesman|null}`; the store links the
+   account as if VanFlow had activated it. None, or several sharing the phone → 404
+   (`NO_CUSTOMER_WITH_PHONE` / `PHONE_AMBIGUOUS`). Phones compare as digits without +962/00962/0.
+2. **Otherwise the customer picks a salesman** → `PUT /integration/store/app-customers/:storeUserId
+   {name, phone, address?, city?, latitude?, longitude?, salesmanCode}` → `{appCustomerId,
+   customerNumber|null, salesman}`. VanFlow keeps a `store_app_customers` row and tells the salesman
+   (and managers): kind `store-app.app-customer`. A non-null `customerNumber` means he already created
+   them — the store links the account to it.
+3. **Their orders** — `POST orders` with `storeUserId` instead of `customerNumber`: a draft ORDER for
+   the picked salesman under the shared customer **`STORE-APP` "عميل المتجر"** (created on first use,
+   like any customer, so the ERP gets it), the app customer's name and phone in the notes, and
+   `store_orders.app_customer_id` set. Lists and details show "عميل التطبيق – name" with the app's
+   phone, address and location.
+4. **The salesman creates them** — `GET /store-app-customers?status=pending|converted|all` (rep-scoped),
+   `POST /store-app-customers/:id/convert {name?, phone?, address?, areaId?}` (`canAddCustomer`): a real
+   customer prefilled from the app (name, phone, address, city, location), owned by the picked
+   salesman, mirrored to the ERP like any new customer; then VanFlow calls the store's
+   `customers/activate` to link the account (on failure the store links it at its next claim). Later
+   orders go under that customer. Orders already placed stay under "عميل المتجر".
+
 ## 9. Not built
 
 - Price differences: the store's price is taken as given; VanFlow does not re-price.

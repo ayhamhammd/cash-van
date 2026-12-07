@@ -68,10 +68,17 @@ export class CreateStoreOrderDto {
   @MaxLength(50)
   storeOrderNumber!: string;
 
-  @ApiProperty({ description: 'VanFlow customer number the app account is linked to' })
+  @ApiPropertyOptional({ description: 'VanFlow customer number the app account is linked to' })
+  @IsOptional()
   @IsString()
   @MaxLength(100)
-  customerNumber!: string;
+  customerNumber?: string;
+
+  @ApiPropertyOptional({ description: 'Or: the store user id of an app customer VanFlow does not know yet (§10)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  storeUserId?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -230,4 +237,89 @@ export class ReassignStoreOrderDto {
   @IsOptional()
   @IsBoolean()
   moveCustomer?: boolean;
+}
+
+/** The store asks whether a customer with this (verified) phone exists (§10). */
+export class ClaimStoreCustomerDto {
+  @ApiProperty({ example: '+962790000000' })
+  @IsString()
+  @MinLength(7)
+  @MaxLength(30)
+  phone!: string;
+}
+
+/** An app customer VanFlow does not know picked a salesman (§10). */
+export class UpsertAppCustomerDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  name!: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(7)
+  @MaxLength(30)
+  phone!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  city?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  latitude?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  longitude?: number;
+
+  @ApiProperty({ description: 'The salesman code from GET /integration/store/salesmen' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  salesmanCode!: string;
+}
+
+/** The salesman creates an app customer as a real customer; the app's data prefills it, these override. */
+export class ConvertAppCustomerDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  phone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @ApiPropertyOptional({ description: 'Customer area (VanFlow area id)' })
+  @IsOptional()
+  @IsUUID()
+  areaId?: string;
+}
+
+export class ListAppCustomersQuery {
+  @ApiPropertyOptional({ enum: ['pending', 'converted', 'all'], default: 'pending' })
+  @IsOptional()
+  @IsIn(['pending', 'converted', 'all'])
+  status?: 'pending' | 'converted' | 'all';
 }

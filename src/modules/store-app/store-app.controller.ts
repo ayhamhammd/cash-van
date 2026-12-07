@@ -7,8 +7,18 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { RepScopeService } from '../users/rep-scope.service';
-import { ActivateStoreAppDto, CancelStoreOrderDto, DeliverStoreOrderDto, EditStoreOrderDto, ListStoreOrdersQuery, ReassignStoreOrderDto } from './dto/store-app.dto';
+import {
+  ActivateStoreAppDto,
+  CancelStoreOrderDto,
+  ConvertAppCustomerDto,
+  DeliverStoreOrderDto,
+  EditStoreOrderDto,
+  ListAppCustomersQuery,
+  ListStoreOrdersQuery,
+  ReassignStoreOrderDto,
+} from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
+import { StoreAppCustomersService } from './store-app-customers.service';
 import { StoreClient } from './store-client';
 
 /** Store orders on the dashboard (docs/SPEC-store-app.md §5). */
@@ -132,5 +142,48 @@ export class StoreAppController {
   @ApiOperation({ summary: 'Test the connection to the store backend' })
   test() {
     return this.store.ping();
+  }
+}
+
+/**
+ * Store-app customers VanFlow does not know yet (docs/SPEC-store-app.md §10):
+ * the salesman sees the ones who picked him and creates them as customers,
+ * prefilled from the app.
+ */
+@ApiTags('store-app-customers')
+@ApiBearerAuth()
+@Controller({ path: 'store-app-customers', version: '1' })
+export class StoreAppCustomersController {
+  constructor(
+    private readonly service: StoreAppCustomersService,
+    private readonly repScope: RepScopeService,
+  ) {}
+
+  @Get()
+  @ApiOperation({ summary: 'App customers who picked a salesman (scoped to the salesmen the user may see)' })
+  @ApiOkResponse({ description: '{ items: [{ id, displayName, name, phone, address, latitude, longitude, repName, customerNumber, convertedAt, orders }] }' })
+  async list(@Query() q: ListAppCustomersQuery, @CurrentUser() user: AuthenticatedUser) {
+    return { items: await this.service.list(q.status ?? 'pending', await this.repScope.visibleRepIds(user)) };
+  }
+
+  @Get(':id')
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async one(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.service.one(id, await this.repScope.visibleRepIds(user));
+  }
+
+  @Post(':id/convert')
+  @RequirePermissions('canAddCustomer')
+  @ApiOperation({
+    summary: 'Create the app customer as a real customer',
+    description: 'Prefilled from the app (name, phone, address, location); the picked salesman owns it; the store account is linked so later orders go under it.',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  async convert(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConvertAppCustomerDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.convert(id, { userId: user.sub, visibleRepIds: await this.repScope.visibleRepIds(user) }, dto);
   }
 }
