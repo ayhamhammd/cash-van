@@ -135,6 +135,20 @@ export class AppSettings {
   @Column({ name: 'store_offers_mode', type: 'text', default: 'store' })
   storeOffersMode!: StoreOffersMode;
 
+  /**
+   * When an app customer without an account is worth creating as a customer
+   * (docs/SPEC-store-app.md §11): this many orders within [storeSuggestDays]
+   * days, or orders totalling [storeSuggestTotal] JOD. 0 switches a rule off.
+   */
+  @Column({ name: 'store_suggest_orders', type: 'integer', default: 3 })
+  storeSuggestOrders!: number;
+
+  @Column({ name: 'store_suggest_days', type: 'integer', default: 30 })
+  storeSuggestDays!: number;
+
+  @Column({ name: 'store_suggest_total', type: 'numeric', precision: 14, scale: 3, default: 100 })
+  storeSuggestTotal!: string;
+
   /** The store backend's origin, e.g. https://api.store.example.com — VanFlow calls it to activate customers. */
   @Column({ name: 'store_base_url', type: 'text', nullable: true })
   storeBaseUrl?: string | null;

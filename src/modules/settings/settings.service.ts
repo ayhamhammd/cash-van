@@ -262,13 +262,33 @@ export class SettingsService {
    * ONCE, in this response, to be pasted into the store's settings; afterwards
    * only its last four characters are.
    */
-  async updateStoreApp(dto: { baseUrl?: string; enabled?: boolean; newKey?: boolean; offersMode?: StoreOffersMode }): Promise<StoreAppView & { key?: string }> {
+  /** When an app customer is worth creating as a customer (docs/SPEC-store-app.md §11). */
+  async storeSuggestRule(): Promise<{ orders: number; days: number; total: number }> {
+    const row = await this.repo.findOne({
+      where: { id: 1 },
+      select: { id: true, storeSuggestOrders: true, storeSuggestDays: true, storeSuggestTotal: true },
+    });
+    return suggestRuleOf(row);
+  }
+
+  async updateStoreApp(dto: {
+    baseUrl?: string;
+    enabled?: boolean;
+    newKey?: boolean;
+    offersMode?: StoreOffersMode;
+    suggestOrders?: number;
+    suggestDays?: number;
+    suggestTotal?: number;
+  }): Promise<StoreAppView & { key?: string }> {
     const row = await this.requireRow();
     if (dto.baseUrl !== undefined) {
       row.storeBaseUrl = dto.baseUrl.trim().replace(/\/+$/, '') || null;
     }
     if (dto.enabled !== undefined) row.storeAppEnabled = dto.enabled;
     if (dto.offersMode !== undefined) row.storeOffersMode = dto.offersMode;
+    if (dto.suggestOrders !== undefined) row.storeSuggestOrders = dto.suggestOrders;
+    if (dto.suggestDays !== undefined) row.storeSuggestDays = dto.suggestDays;
+    if (dto.suggestTotal !== undefined) row.storeSuggestTotal = dto.suggestTotal.toFixed(3);
     let key: string | undefined;
     if (dto.newKey) {
       key = `vfs_${randomBytes(24).toString('base64url')}`;
@@ -964,6 +984,16 @@ export interface StoreAppView {
   keyLast4: string | null;
   isConfigured: boolean;
   offersMode: StoreOffersMode;
+  /** Suggest creating an app customer after N orders in D days, or a total of T JOD (§11). */
+  suggest: { orders: number; days: number; total: number };
+}
+
+function suggestRuleOf(row: Pick<AppSettings, 'storeSuggestOrders' | 'storeSuggestDays' | 'storeSuggestTotal'> | null) {
+  return {
+    orders: row?.storeSuggestOrders ?? 3,
+    days: row?.storeSuggestDays || 30,
+    total: row?.storeSuggestTotal != null ? Number(row.storeSuggestTotal) : 100,
+  };
 }
 
 function storeAppView(row: AppSettings): StoreAppView {
@@ -973,5 +1003,6 @@ function storeAppView(row: AppSettings): StoreAppView {
     keyLast4: row.storeKeyLast4 ?? null,
     isConfigured: !!row.storeBaseUrl && !!row.storeKeyLast4,
     offersMode: row.storeOffersMode === 'vanflow' || row.storeOffersMode === 'both' ? row.storeOffersMode : 'store',
+    suggest: suggestRuleOf(row),
   };
 }

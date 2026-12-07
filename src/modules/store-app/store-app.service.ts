@@ -27,7 +27,7 @@ import { CreateVoucherDto } from '../vouchers/dto/create-voucher.dto';
 import { StoreOrder } from './entities/store-order.entity';
 import { StoreClient } from './store-client';
 import { StoreAppCustomer } from './entities/store-app-customer.entity';
-import { StoreAppCustomersService } from './store-app-customers.service';
+import { isWalkInNumber, StoreAppCustomersService } from './store-app-customers.service';
 import {
   ResolvedSku,
   STORE_ORDER_STATUS_SQL,
@@ -56,6 +56,14 @@ export interface CreateStoreOrderInput {
   customerNumber?: string;
   /** …or an app customer VanFlow does not know yet (§10). */
   storeUserId?: string;
+  /**
+   * The salesman the customer picked for THIS order (§11, when the store lets
+   * customers choose per order). Overrides the customer's own salesman for
+   * this order only — the customer is not moved.
+   */
+  salesmanCode?: string;
+  /** Who an app customer is, so their first order can create the row (§11). */
+  appCustomer?: { name: string; phone: string; address?: string; city?: string; latitude?: number; longitude?: number };
   note?: string | null;
   address?: string | null;
   total?: number;
@@ -229,28 +237,38 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     const existing = await this.orders.findOne({ where: { storeOrderId: input.storeOrderId } });
     if (existing) return this.statusOf(existing);
 
-    // A linked customer, or an app customer: under "عميل المتجر" until the salesman
-    // creates them as a customer (§10), with their own salesman either way.
+    // A linked customer, or an app customer: under their salesman's "عميل المتجر"
+    // until he creates them as a customer (§10–§11). The salesman picked for this
+    // order, when the store lets customers choose, wins over the customer's own.
+    const chosen = input.salesmanCode?.trim() ? await this.appCustomers.salesmanByCode(input.salesmanCode) : null;
     let c: Customer;
     let rep: Rep | null;
     let app: StoreAppCustomer | null = null;
     if (input.customerNumber) {
       c = await this.activeCustomer(input.customerNumber);
-      rep = c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null;
+      rep = chosen ?? (c.repId ? await this.reps.findOne({ where: { id: c.repId } }) : null);
     } else if (input.storeUserId) {
       app = await this.appCustomers.byStoreUser(input.storeUserId);
+      if (!app && chosen && input.appCustomer?.name && input.appCustomer.phone) {
+        // First order with a salesman picked at checkout: the order itself introduces them.
+        await this.appCustomers.upsert(input.storeUserId, { ...input.appCustomer, salesmanCode: chosen.code! });
+        app = await this.appCustomers.byStoreUser(input.storeUserId);
+      }
       if (!app) {
         throw new NotFoundException({ code: 'APP_CUSTOMER_UNKNOWN', message: 'The customer has not picked a salesman yet.' });
       }
       const real = app.customerId ? await this.customers.findOne({ where: { id: app.customerId } }) : null;
+      const repId = chosen?.id ?? real?.repId ?? app.repId ?? null;
+      rep = chosen ?? (repId ? await this.reps.findOne({ where: { id: repId } }) : null);
       if (real) {
         c = real;
         app = null;
       } else {
-        c = await this.appCustomers.walkInCustomer();
+        if (!rep) {
+          throw new ConflictException({ code: 'NO_SALESMAN', message: 'The customer has no salesman yet — pick one in the app first.' });
+        }
+        c = await this.appCustomers.walkInCustomer(rep);
       }
-      const repId = real?.repId ?? (app?.repId ?? null);
-      rep = repId ? await this.reps.findOne({ where: { id: repId } }) : null;
     } else {
       throw new BadRequestException({ code: 'NO_CUSTOMER', message: 'An order needs customerNumber or storeUserId.' });
     }
@@ -328,6 +346,8 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     await this.notifications.notifyManagers(notice, rep.userId).catch((e) => this.logger.warn(`notify managers: ${String(e)}`));
     // VanFlow's offers re-priced it: the customer's app shows VanFlow's lines.
     if (mode !== 'store') await this.queuePush(row.id, 'offers');
+    // Keeps ordering without an account: suggest creating them (§11), once.
+    if (app) await this.appCustomers.suggestIfWorth(app.id).catch((e) => this.logger.warn(`suggest: ${String(e)}`));
     this.events.emit('store-order.created', {
       id: row.id,
       repId: rep.id,
@@ -555,6 +575,8 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       storeOrderNumber: o.storeOrderNumber,
       status: storeOrderStatus({ cancelledAt: o.cancelledAt, saleVoucherNumber: o.saleVoucherNumber, voucher: v }),
       createdAt: o.createdAt,
+      // No account (an app customer, a walk-in): cash at the door only (§11).
+      cashOnly: !!o.appCustomerId || isWalkInNumber(o.customerNumber),
       // Not created as a customer yet: who they are comes from the app (§10).
       appCustomer: appCustomer
         ? {
@@ -801,6 +823,13 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
     const o = await this.orders.findOne({ where: { id } });
     if (!o || (visibleRepIds && (!o.repId || !visibleRepIds.includes(o.repId)))) {
       throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
+    }
+    // No account, no credit (§11): an app customer pays at the door.
+    if (paymentType === 'CREDIT' && (o.appCustomerId || isWalkInNumber(o.customerNumber))) {
+      throw new BadRequestException({
+        code: 'APP_CUSTOMER_CASH_ONLY',
+        message: 'This customer has no account yet: deliver for cash, or create them as a customer first.',
+      });
     }
     const now = await this.statusOf(o);
     if (now.status !== 'CONFIRMED') {

@@ -56,6 +56,47 @@ export class StoreOrderLineDto {
   discount?: number;
 }
 
+/** Who an app customer is — sent with their order so the first one introduces them (§11). */
+export class StoreAppCustomerInfoDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  name!: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(5)
+  @MaxLength(40)
+  phone!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  city?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+}
+
 export class CreateStoreOrderDto {
   @ApiProperty({ description: 'The store’s order id — idempotency key' })
   @IsString()
@@ -79,6 +120,18 @@ export class CreateStoreOrderDto {
   @IsString()
   @MaxLength(100)
   storeUserId?: string;
+
+  @ApiPropertyOptional({ description: 'The salesman the customer picked for this order (§11) — overrides their own salesman, for this order only' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  salesmanCode?: string;
+
+  @ApiPropertyOptional({ type: StoreAppCustomerInfoDto, description: 'With storeUserId: who the app customer is (§11)' })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => StoreAppCustomerInfoDto)
+  appCustomer?: StoreAppCustomerInfoDto;
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -169,3 +169,28 @@ A store account that VanFlow never activated still reaches a salesman:
 ## 9. Not built
 
 - Price differences: the store's price is taken as given; VanFlow does not re-price.
+
+## 11. Customers without an account: salesman per order, walk-ins, suggestions
+
+Most people who order from the store app once never order again. Creating a
+VanFlow (and ERP) customer for each of them would bury the customer list, so:
+
+- **The salesman per order.** When the store switches on "the customer picks
+  the salesman for each order" (store admin → VanFlow), checkout asks which
+  salesman this order is for (defaulting to the last one picked). The store
+  sends `salesmanCode` with the order: it overrides the customer's own salesman
+  **for that order only**; nobody is reassigned. An app customer's first order
+  also carries `appCustomer {name, phone, address, city, latitude, longitude}`,
+  so it can introduce them without a separate "pick my salesman" step.
+- **One walk-in per salesman.** Orders of app customers without an account go
+  under the salesman's own "عميل المتجر – <salesman>" (number
+  `STORE-APP-<rep code>`, created on first use, owned by him). The old shared
+  `STORE-APP` stays for orders already made under it.
+- **Cash only.** No account, no credit: delivering such an order on account is
+  refused (`APP_CUSTOMER_CASH_ONLY`); the order detail says `cashOnly: true`
+  and the phone offers cash only.
+- **Suggest, don't create.** When an app customer orders N times within D days,
+  or their orders in that window reach T JOD (settings → store connection;
+  defaults 3 / 30 / 100, a rule at 0 is off), their salesman is told once and
+  they are marked "suggested" in his App customers list. He still decides, with
+  «إنشاء كعميل».

@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsIn, IsOptional, IsString, IsUrl, MaxLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 
 import { STORE_OFFERS_MODES, type StoreOffersMode } from '../entities/app-settings.entity';
 
@@ -25,6 +25,27 @@ export class UpdateStoreAppDto {
   @IsOptional()
   @IsIn(STORE_OFFERS_MODES)
   offersMode?: StoreOffersMode;
+
+  @ApiPropertyOptional({ description: 'Suggest creating an app customer after this many orders (0 = off).' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  suggestOrders?: number;
+
+  @ApiPropertyOptional({ description: '…within this many days.' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  suggestDays?: number;
+
+  @ApiPropertyOptional({ description: '…or once their orders in that window total this much, JOD (0 = off).' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1_000_000)
+  suggestTotal?: number;
 
   @ApiPropertyOptional({ description: 'Issue a new shared key (shown once in the response). The old key stops working.' })
   @IsOptional()

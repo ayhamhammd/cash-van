@@ -7,14 +7,37 @@ import { Customer } from '../customers/entities/customer.entity';
 import { CustomersService } from '../customers/customers.service';
 import { ErpIdMap } from '../erp-sync/entities/erp-id-map.entity';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SettingsService } from '../settings/settings.service';
 import { Rep } from '../reps/entities/rep.entity';
 import { StoreAppCustomer } from './entities/store-app-customer.entity';
 import { StoreClient } from './store-client';
 
-/** The shared customer orders of not-yet-created app customers go under. */
+/**
+ * Orders of app customers without an account go under their salesman's own
+ * walk-in customer, "عميل المتجر – <salesman>", numbered STORE-APP-<rep code>
+ * (§11). STORE-APP alone is the shared one older orders used.
+ */
 export const STORE_WALKIN_NUMBER = 'STORE-APP';
 const STORE_WALKIN_NAME_AR = 'عميل المتجر';
 const STORE_WALKIN_NAME_EN = 'Store customer';
+
+/** The walk-in customer number of one salesman. */
+export function walkInNumber(repCode: string): string {
+  return `${STORE_WALKIN_NUMBER}-${repCode.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40)}`;
+}
+
+/** Is this one of the store's walk-in customers (no account: cash only)? */
+export function isWalkInNumber(customerNumber: string | null | undefined): boolean {
+  return !!customerNumber && (customerNumber === STORE_WALKIN_NUMBER || customerNumber.startsWith(`${STORE_WALKIN_NUMBER}-`));
+}
+
+/**
+ * Worth creating as a customer (§11): [orders] orders in the window, or their
+ * total reaching [total]. A rule set to 0 is off.
+ */
+export function worthCreating(stats: { orders: number; total: number }, rule: { orders: number; total: number }): boolean {
+  return (rule.orders > 0 && stats.orders >= rule.orders) || (rule.total > 0 && stats.total >= rule.total);
+}
 
 /** Jordan phone → comparable digits: "+962 79…", "0079…", "079…" and "79…" are one phone. */
 export function phoneDigits(raw: string | null | undefined): string {
@@ -48,6 +71,11 @@ export interface AppCustomerView {
   longitude: number | null;
   repId: string | null;
   repName: string | null;
+  /** Orders and their total within the suggestion window (§11). */
+  recentOrders: number;
+  recentTotal: number;
+  /** Keeps ordering: worth creating as a customer. */
+  suggested: boolean;
   customerId: string | null;
   customerNumber: string | null;
   convertedAt: Date | null;
@@ -68,7 +96,7 @@ export interface AppCustomerView {
 @Injectable()
 export class StoreAppCustomersService {
   private readonly logger = new Logger(StoreAppCustomersService.name);
-  private walkInId: string | null = null;
+  private readonly walkInIds = new Map<string, string>();
 
   constructor(
     @InjectRepository(StoreAppCustomer) private readonly appCustomers: Repository<StoreAppCustomer>,
@@ -79,6 +107,7 @@ export class StoreAppCustomersService {
     private readonly store: StoreClient,
     private readonly events: EventEmitter2,
     private readonly dataSource: DataSource,
+    private readonly settings: SettingsService,
   ) {}
 
   // ── claim: the same phone is the same customer ─────────────────────────────
@@ -95,7 +124,7 @@ export class StoreAppCustomersService {
     if (digits.length < 8) throw new BadRequestException({ code: 'INVALID_PHONE', message: 'Not a phone number.' });
     const rows: Array<{ id: string }> = await this.dataSource.query(
       `SELECT c.id FROM customers c
-        WHERE c.is_active = true AND c.customer_number <> $2
+        WHERE c.is_active = true AND c.customer_number <> $2 AND c.customer_number NOT LIKE $2 || '-%'
           AND (${PHONE_SQL('c.phone')} = $1 OR ${PHONE_SQL('c.store_app_phone')} = $1)
         LIMIT 2`,
       [digits, STORE_WALKIN_NUMBER],
@@ -187,8 +216,9 @@ export class StoreAppCustomersService {
 
   /** The app customers a salesman (or the office) sees: his own, unless all reps are visible. */
   async list(status: 'pending' | 'converted' | 'all', visibleRepIds: string[] | null): Promise<AppCustomerView[]> {
+    const rule = await this.settings.storeSuggestRule();
     const where: string[] = [];
-    const params: unknown[] = [];
+    const params: unknown[] = [rule.days];
     if (status === 'pending') where.push('a.converted_at IS NULL');
     if (status === 'converted') where.push('a.converted_at IS NOT NULL');
     if (visibleRepIds) {
@@ -197,16 +227,23 @@ export class StoreAppCustomersService {
     }
     const rows: Array<Record<string, unknown>> = await this.dataSource.query(
       `SELECT a.*, r.name_ar AS rep_name, c.customer_number,
-              (SELECT count(*)::int FROM store_orders so WHERE so.app_customer_id = a.id) AS orders
+              (SELECT count(*)::int FROM store_orders so WHERE so.app_customer_id = a.id) AS orders,
+              recent.n AS recent_orders, recent.total AS recent_total
          FROM store_app_customers a
+         LEFT JOIN LATERAL (
+           SELECT count(*)::int AS n, COALESCE(sum(so.total), 0)::numeric AS total
+             FROM store_orders so
+            WHERE so.app_customer_id = a.id AND so.cancelled_at IS NULL
+              AND so.created_at >= now() - make_interval(days => $1::int)
+         ) recent ON true
          LEFT JOIN reps r ON r.id = a.rep_id
          LEFT JOIN customers c ON c.id = a.customer_id
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-        ORDER BY a.converted_at NULLS FIRST, a.created_at DESC
+        ORDER BY a.converted_at NULLS FIRST, a.suggested_at DESC NULLS LAST, a.created_at DESC
         LIMIT 500`,
       params,
     );
-    return rows.map(toView);
+    return rows.map((r) => toView(r, rule));
   }
 
   async one(id: string, visibleRepIds: string[] | null): Promise<AppCustomerView> {
@@ -275,26 +312,69 @@ export class StoreAppCustomersService {
 
   // ── the shared "عميل المتجر" customer ──────────────────────────────────────
 
-  /** Created on first use, like any customer — so the ERP gets it too. */
-  async walkInCustomer(): Promise<Customer> {
-    if (this.walkInId) {
-      const cached = await this.customers.findOne({ where: { id: this.walkInId } });
+  /**
+   * The salesman's own "عميل المتجر – <name>": created on first use, like any
+   * customer (so the ERP gets it too), owned by that salesman. One per
+   * salesman, however many app customers order — never one account each.
+   */
+  async walkInCustomer(rep: Rep): Promise<Customer> {
+    const cachedId = this.walkInIds.get(rep.id);
+    if (cachedId) {
+      const cached = await this.customers.findOne({ where: { id: cachedId } });
       if (cached) return cached;
     }
-    let c = await this.customers.findOne({ where: { customerNumber: STORE_WALKIN_NUMBER } });
+    const number = walkInNumber(rep.code ?? rep.id.slice(0, 8));
+    let c = await this.customers.findOne({ where: { customerNumber: number } });
     if (!c) {
       c = await this.customersService.create({
-        customerNumber: STORE_WALKIN_NUMBER,
-        customerName: STORE_WALKIN_NAME_AR,
-        nameAr: STORE_WALKIN_NAME_AR,
-        nameEn: STORE_WALKIN_NAME_EN,
+        customerNumber: number,
+        customerName: `${STORE_WALKIN_NAME_AR} – ${rep.nameAr}`,
+        nameAr: `${STORE_WALKIN_NAME_AR} – ${rep.nameAr}`,
+        nameEn: `${STORE_WALKIN_NAME_EN} – ${rep.nameEn || rep.nameAr}`,
+        repId: rep.id,
       });
     }
-    this.walkInId = c.id;
+    this.walkInIds.set(rep.id, c.id);
     return c;
   }
 
-  private async salesmanByCode(code: string): Promise<Rep> {
+  /**
+   * After an app customer's order: once they keep ordering (§11), tell their
+   * salesman — once — that creating them as a customer is worth it.
+   */
+  async suggestIfWorth(appCustomerId: string): Promise<boolean> {
+    const row = await this.appCustomers.findOne({ where: { id: appCustomerId } });
+    if (!row || row.convertedAt || row.suggestedAt || !row.repId) return false;
+    const rule = await this.settings.storeSuggestRule();
+    const [stats]: Array<{ n: number; total: string }> = await this.dataSource.query(
+      `SELECT count(*)::int AS n, COALESCE(sum(total), 0) AS total
+         FROM store_orders
+        WHERE app_customer_id = $1 AND cancelled_at IS NULL
+          AND created_at >= now() - make_interval(days => $2::int)`,
+      [row.id, rule.days],
+    );
+    if (!worthCreating({ orders: Number(stats?.n ?? 0), total: Number(stats?.total ?? 0) }, rule)) return false;
+    const claimed = await this.appCustomers.update({ id: row.id, suggestedAt: IsNull() }, { suggestedAt: new Date() });
+    if (!claimed.affected) return false;
+    const rep = await this.reps.findOne({ where: { id: row.repId } });
+    if (rep?.userId) {
+      const notice = {
+        kind: 'store-app.app-customer',
+        titleAr: 'عميل تطبيق يكرّر الطلب',
+        titleEn: 'An app customer keeps ordering',
+        bodyAr: `${row.name} · ${row.phone} — ${stats?.n ?? 0} طلبات خلال ${rule.days} يوماً. أنشئه كعميل من «عملاء التطبيق».`,
+        bodyEn: `${row.name} · ${row.phone} — ${stats?.n ?? 0} orders in ${rule.days} days. Create them as a customer from "App customers".`,
+        refType: 'store-app-customer',
+        refId: row.id,
+      };
+      await this.notifications.notifyUser(rep.userId, notice).catch((e) => this.logger.warn(`notify rep: ${String(e)}`));
+    }
+    this.events.emit('store-app-customer.changed', { id: row.id, repId: row.repId });
+    return true;
+  }
+
+  /** A salesman who can take store orders and customers. */
+  async salesmanByCode(code: string): Promise<Rep> {
     const rep = await this.reps.findOne({ where: { code: code.trim() } });
     if (!rep || !rep.isActive || rep.isFrozen || rep.kind === 'DELIVERY' || !rep.userId) {
       throw new NotFoundException({ code: 'SALESMAN_NOT_FOUND', message: `No salesman ${code} can take customers.` });
@@ -310,8 +390,10 @@ export class StoreAppCustomersService {
   }
 }
 
-function toView(r: Record<string, unknown>): AppCustomerView {
+function toView(r: Record<string, unknown>, rule: { orders: number; total: number }): AppCustomerView {
   const num = (v: unknown) => (v == null ? null : Number(v));
+  const recentOrders = Number(r.recent_orders ?? 0);
+  const recentTotal = Number(r.recent_total ?? 0);
   return {
     id: String(r.id),
     storeUserId: String(r.store_user_id),
@@ -324,6 +406,9 @@ function toView(r: Record<string, unknown>): AppCustomerView {
     longitude: num(r.longitude),
     repId: (r.rep_id as string) ?? null,
     repName: (r.rep_name as string) ?? null,
+    recentOrders,
+    recentTotal,
+    suggested: !r.converted_at && (!!r.suggested_at || worthCreating({ orders: recentOrders, total: recentTotal }, rule)),
     customerId: (r.customer_id as string) ?? null,
     customerNumber: (r.customer_number as string) ?? null,
     convertedAt: (r.converted_at as Date) ?? null,

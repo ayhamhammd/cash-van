@@ -48,6 +48,10 @@ export class StoreAppCustomer {
   @Column({ name: 'converted_by', type: 'uuid', nullable: true })
   convertedBy!: string | null;
 
+  /** When the salesman was told this customer keeps ordering and is worth creating (§11). */
+  @Column({ name: 'suggested_at', type: 'timestamptz', nullable: true })
+  suggestedAt!: Date | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 
