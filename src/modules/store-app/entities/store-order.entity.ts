@@ -49,6 +49,13 @@ export class StoreOrder {
   @Column({ type: 'text', nullable: true })
   address?: string | null;
 
+  /** The delivery point the phone gave on the confirmation screen (§12), when it had one. */
+  @Column({ name: 'delivery_latitude', type: 'numeric', precision: 10, scale: 7, nullable: true })
+  deliveryLatitude?: string | null;
+
+  @Column({ name: 'delivery_longitude', type: 'numeric', precision: 10, scale: 7, nullable: true })
+  deliveryLongitude?: string | null;
+
   /** The lines as the store sent them (store prices), kept for the record. */
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   lines!: StoreOrderLineIn[];

@@ -145,6 +145,20 @@ export class CreateStoreOrderDto {
   @MaxLength(500)
   address?: string;
 
+  @ApiPropertyOptional({ description: 'Delivery point from the phone\'s GPS (§12), with deliveryLongitude' })
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  deliveryLatitude?: number;
+
+  @ApiPropertyOptional({ description: 'Delivery point from the phone\'s GPS (§12), with deliveryLatitude' })
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  deliveryLongitude?: number;
+
   @ApiPropertyOptional({ description: 'Order total the customer saw, JOD major' })
   @IsOptional()
   @IsNumber()

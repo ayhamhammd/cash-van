@@ -49,6 +49,18 @@ export interface StoreSalesman {
   phone: string | null;
 }
 
+/**
+ * A delivery point, kept only whole and on the map: one coordinate without the
+ * other, or the 0,0 an unset GPS reports, would send the salesman nowhere.
+ */
+export function deliveryPoint(lat?: number | null, lng?: number | null): { deliveryLatitude: string | null; deliveryLongitude: string | null } {
+  const ok =
+    typeof lat === 'number' && typeof lng === 'number' &&
+    Number.isFinite(lat) && Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+  return ok ? { deliveryLatitude: lat.toFixed(7), deliveryLongitude: lng.toFixed(7) } : { deliveryLatitude: null, deliveryLongitude: null };
+}
+
 export interface CreateStoreOrderInput {
   storeOrderId: string;
   storeOrderNumber: string;
@@ -66,6 +78,9 @@ export interface CreateStoreOrderInput {
   appCustomer?: { name: string; phone: string; address?: string; city?: string; latitude?: number; longitude?: number };
   note?: string | null;
   address?: string | null;
+  /** The phone's position on the confirmation screen (§12). Both or neither. */
+  deliveryLatitude?: number;
+  deliveryLongitude?: number;
   total?: number;
   lines: StoreOrderLineIn[];
 }
@@ -328,6 +343,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
         total: (Number(input.total) || 0).toFixed(3),
         customerNote: input.note?.trim() || null,
         address: input.address?.trim() || null,
+        ...deliveryPoint(input.deliveryLatitude, input.deliveryLongitude),
         lines: input.lines,
       }),
     );
@@ -513,6 +529,7 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
                 c.id AS "customerId", so.rep_id AS "repId", r.name_ar AS "repName", r.code AS "repCode",
                 so.voucher_id AS "voucherId", so.voucher_number AS "voucherNumber", so.total,
                 vh.net_total AS "voucherTotal", so.customer_note AS "customerNote", so.address,
+                so.delivery_latitude::float8 AS "deliveryLatitude", so.delivery_longitude::float8 AS "deliveryLongitude",
                 jsonb_array_length(so.lines) AS "lineCount", so.cancel_reason AS "cancelReason",
                 so.cancelled_by AS "cancelledBy", so.cancelled_at AS "cancelledAt", so.created_at AS "createdAt",
                 so.edit_count AS "editCount", so.push_pending AS "pushPending",
@@ -645,6 +662,12 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
       voucherTotal: v?.netTotal ?? null,
       customerNote: o.customerNote ?? null,
       address: o.address ?? null,
+      // Where to take it (§12): the point the phone gave, else nothing — the
+      // customer's own location stays under customer.latitude/longitude.
+      deliveryLocation:
+        o.deliveryLatitude != null && o.deliveryLongitude != null
+          ? { latitude: Number(o.deliveryLatitude), longitude: Number(o.deliveryLongitude) }
+          : null,
       cancelReason: o.cancelReason ?? null,
       cancelledBy: o.cancelledBy ?? null,
       lines: await this.detailLines(o, v?.transactions ?? []),

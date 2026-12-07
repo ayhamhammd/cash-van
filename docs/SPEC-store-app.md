@@ -194,3 +194,18 @@ VanFlow (and ERP) customer for each of them would bury the customer list, so:
   defaults 3 / 30 / 100, a rule at 0 is off), their salesman is told once and
   they are marked "suggested" in his App customers list. He still decides, with
   «إنشاء كعميل».
+
+## 12. Delivery location (GPS)
+
+The store app takes the phone's position on the order **confirmation** screen and
+sends it with the order as `deliveryLatitude` / `deliveryLongitude`
+(`POST /integration/store/orders`). VanFlow keeps it on the order
+(`store_orders.delivery_latitude/longitude`) — only whole and on the map: half a
+point, or the `0,0` of an unset GPS, is dropped.
+
+- `GET /store-orders/:id` returns it as `deliveryLocation: { latitude, longitude } | null`;
+  the list returns `deliveryLatitude` / `deliveryLongitude`.
+- The salesman navigates to `deliveryLocation` first; the customer's own location
+  (`customer.latitude/longitude`) is the fallback — for a walk-in or an app
+  customer it means nothing.
+- Phones must give a point to place an order; the desktop build (no GPS) sends none.
