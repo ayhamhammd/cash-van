@@ -144,11 +144,13 @@ export class StockRequestsController {
   @ApiOperation({
     summary: 'Record the transfer the office raised for this request',
     description:
-      'Called after posting a TRANSFER voucher from an approved request. Closes the request, ' +
-      'so the salesman cannot then raise a second transfer for the same lines.',
+      'Links an existing TRANSFER voucher into the van (raised from the vouchers page, or ' +
+      "mirrored from the ERP's own transfer) to an approved request. Moves it to transferred " +
+      'and tells the salesman to check the goods. Refused for a voucher that is not a transfer ' +
+      'into this van, or that another request already claims.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ description: 'Received request, with transferVoucherNumber set' })
+  @ApiOkResponse({ description: 'Transferred request, with transferVoucherNumber set' })
   attachTransfer(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AttachTransferDto,
@@ -162,11 +164,11 @@ export class StockRequestsController {
   @ApiOperation({
     summary: 'Load an approved request onto the van with one transfer',
     description:
-      'Claims the request and posts the TRANSFER voucher in one step, so the office and the ' +
-      "salesman's own receipt can never both move the goods. 409 when the request was already loaded.",
+      'Claims the request and posts the TRANSFER voucher in one step, so the same request can ' +
+      'never be loaded twice. 409 when it was already loaded.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ description: 'Received request, with transferVoucherNumber set' })
+  @ApiOkResponse({ description: 'Transferred request, with transferVoucherNumber set' })
   fulfil(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateVoucherDto,
@@ -192,13 +194,14 @@ export class StockRequestsController {
 
   @Post(':id/receive')
   @ApiOperation({
-    summary: 'Confirm the goods are on the van',
+    summary: 'The salesman confirms he received and checked the goods',
     description:
-      'Raises the TRANSFER voucher (source → van) that actually moves the stock, and which the ' +
-      'outbox pushes to the ERP. Only the requester can confirm.',
+      'A confirmation only — moves no stock; the office transfer already did. Allowed once the ' +
+      'request is transferred (409 STOCK_REQUEST_NOT_TRANSFERRED before that). Repeating it ' +
+      'returns the confirmed request. Only the requester can confirm.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
-  @ApiOkResponse({ description: 'Received request, with transferVoucherNumber set' })
+  @ApiOkResponse({ description: 'The request, now received' })
   receive(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthenticatedUser) {
     return this.service.markReceived(id, user);
   }

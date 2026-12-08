@@ -243,6 +243,9 @@ export interface StockRequestReportRow {
   status: string;
   createdAt: Date;
   decidedAt: Date | null;
+  /** When the office's transfer loaded the van. */
+  transferredAt: Date | null;
+  /** When the salesman confirmed he checked the goods. */
   receivedAt: Date | null;
   repId: string | null;
   repName: string | null;
@@ -268,6 +271,7 @@ export interface StockRequestReportSummary {
   total: number;
   pending: number;
   approved: number;
+  transferred: number;
   received: number;
   rejected: number;
   cancelled: number;
@@ -1437,7 +1441,7 @@ export class ReportsService {
         sql += ` AND (sr.approved_by = ${who}::uuid OR sr.reviewer_user = ${who}::uuid)`;
       }
       if (narrow) {
-        if (q.received === 'yes') sql += ` AND sr.status = 'received'`;
+        if (q.received === 'yes') sql += ` AND sr.status IN ('transferred', 'received')`;
         if (q.received === 'no') sql += ` AND sr.status = 'approved'`;
         if (q.status) sql += ` AND sr.status = ${bind(q.status)}`;
       }
@@ -1452,6 +1456,7 @@ export class ReportsService {
               sr.status,
               sr.created_at AS "createdAt",
               sr.decided_at AS "decidedAt",
+              sr.transferred_at AS "transferredAt",
               sr.received_at AS "receivedAt",
               sr.rep_id::text AS "repId",
               COALESCE(r.name_ar, r.name_en, req.name) AS "repName",
@@ -1522,6 +1527,7 @@ export class ReportsService {
       total: 0,
       pending: 0,
       approved: 0,
+      transferred: 0,
       received: 0,
       rejected: 0,
       cancelled: 0,

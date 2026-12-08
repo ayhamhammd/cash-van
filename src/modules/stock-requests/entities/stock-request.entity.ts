@@ -16,18 +16,17 @@ import { StockRequestItem } from './stock-request-item.entity';
  * rejected   — a manager refused it, either while pending or after approving it
  *              but before the goods were received
  * cancelled  — the requester withdrew it while still pending
- * received   — the salesman confirmed the goods reached the van; van stock moved
- *
- * There is deliberately no `dispatched` state here. Dispatch happens in the ERP,
- * on the ERP's own transfer, and the cash van learns about it only when the
- * salesman physically has the goods. Mirroring a state we cannot observe would
- * mean showing a status that could be wrong.
+ * transferred — the office posted the TRANSFER voucher; THIS moved the van's stock,
+ *               and the salesman was told to check the goods
+ * received   — the salesman confirmed he checked the goods. A confirmation only:
+ *              it moves no stock, the transfer already did
  */
 export type StockRequestStatus =
   | 'pending'
   | 'approved'
   | 'rejected'
   | 'cancelled'
+  | 'transferred'
   | 'received';
 
 /**
@@ -95,8 +94,8 @@ export class StockRequest {
   decisionNote?: string | null;
 
   /**
-   * The cash-van TRANSFER voucher raised when the salesman confirmed receipt.
-   * Null until then — this is what moved the stock locally.
+   * The cash-van TRANSFER voucher the office posted for this request. Null until
+   * then — this is what moved the stock.
    */
   @Column({ name: 'transfer_voucher_number', type: 'text', nullable: true })
   transferVoucherNumber?: string | null;
@@ -107,6 +106,11 @@ export class StockRequest {
   @Column({ name: 'decided_at', type: 'timestamptz', nullable: true })
   decidedAt?: Date | null;
 
+  /** When the office's transfer moved the goods onto the van. */
+  @Column({ name: 'transferred_at', type: 'timestamptz', nullable: true })
+  transferredAt?: Date | null;
+
+  /** When the salesman confirmed he checked the goods. */
   @Column({ name: 'received_at', type: 'timestamptz', nullable: true })
   receivedAt?: Date | null;
 

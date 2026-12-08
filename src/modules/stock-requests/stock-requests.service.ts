@@ -24,7 +24,6 @@ import { User } from '../users/entities/user.entity';
 import { Warehouse } from '../warehouses/entities/warehouse.entity';
 import { AppSettings } from '../settings/entities/app-settings.entity';
 import { ItemCart } from '../items/entities/item-cart.entity';
-import { ItemUnit } from '../units/entities/item-unit.entity';
 import { RepScopeService } from '../users/rep-scope.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { VouchersService } from '../vouchers/vouchers.service';
@@ -55,8 +54,6 @@ export class StockRequestsService {
     private readonly settings: Repository<AppSettings>,
     @InjectRepository(ItemCart)
     private readonly items: Repository<ItemCart>,
-    @InjectRepository(ItemUnit)
-    private readonly itemUnits: Repository<ItemUnit>,
     // The vouchers module already imports this one's siblings; break the cycle
     // the same way approvals does.
     @Inject(forwardRef(() => VouchersService))
@@ -242,9 +239,10 @@ export class StockRequestsService {
    * Approve, granting either what was asked or less, per line.
    *
    * Approval does NOT move van stock. The goods are still in the warehouse at
-   * this point; the van's stock changes when the salesman confirms they have
-   * them ([markReceived]). Moving it here would show stock on a van that is
-   * physically empty, and every sale against it would fail at the stock check.
+   * this point; the van's stock changes when the office posts the transfer
+   * ([fulfilWithTransfer] / [attachTransfer]). Moving it here would show stock on
+   * a van that is physically empty, and every sale against it would fail at the
+   * stock check.
    */
   async approve(
     id: string,
@@ -337,12 +335,12 @@ export class StockRequestsService {
 
   /**
    * Refuse a request — while it is pending, or after approving it as long as the
-   * goods have not been received.
+   * goods have not been transferred.
    *
-   * Taking back an approval is safe up to receipt because approval moves no
-   * stock: the goods are still in the warehouse until the salesman confirms them
-   * or the office attaches the transfer. Once either has happened there is a
-   * real voucher behind the request and refusing it would contradict the stock.
+   * Taking back an approval is safe up to the transfer because approval moves no
+   * stock: the goods are still in the warehouse until the office posts or
+   * attaches the transfer. After that there is a real voucher behind the request
+   * and refusing it would contradict the stock.
    *
    * The approver stays recorded (approvedBy); reviewerUser moves to whoever
    * rejected it, and the salesman is told with the reason.
@@ -358,8 +356,8 @@ export class StockRequestsService {
     const approvedNotReceived = row.status === 'approved' && !row.transferVoucherNumber;
     if (row.status !== 'pending' && !approvedNotReceived) {
       throw new ConflictException(
-        row.status === 'received' || row.transferVoucherNumber
-          ? `Cannot reject ${row.requestNumber}: the goods were already received${
+        row.status === 'transferred' || row.status === 'received' || row.transferVoucherNumber
+          ? `Cannot reject ${row.requestNumber}: the goods were already transferred${
               row.transferVoucherNumber ? ` on voucher ${row.transferVoucherNumber}` : ''
             }.`
           : `Request is already ${row.status}`,
@@ -391,78 +389,60 @@ export class StockRequestsService {
   }
 
   /**
-   * The salesman confirms the goods are on the van. THIS is what moves stock.
+   * The salesman confirms he received and checked the goods.
    *
-   * Raises a single TRANSFER voucher (source → van). That voucher is what the
-   * existing outbox pushes to the ERP, so the movement reaches accounting by the
-   * same route as every other van document rather than a private one.
+   * A confirmation ONLY. The office's transfer already moved the stock
+   * ([fulfilWithTransfer] / [attachTransfer]); this records that the person who
+   * now holds the goods looked at them. So it is refused until the request is
+   * transferred, and a repeated tap (an offline retry) answers with the
+   * confirmed request instead of an error.
    */
   async markReceived(id: string, user: AuthenticatedUser): Promise<StockRequest> {
     const row = await this.findOneOrThrow(id);
     if (row.requesterUser !== user.sub) {
       throw new ForbiddenException('Only the requester can confirm receipt');
     }
-    if (row.status === 'received') throw this.alreadyLoaded(row);
-    if (row.status !== 'approved') {
-      throw new ConflictException(`Cannot receive a request that is ${row.status}`);
+    if (row.status === 'received') return row;
+    if (row.status === 'approved') {
+      throw new ConflictException({
+        message: `لم يتم تحويل بضاعة الطلب ${row.requestNumber} بعد. أكّد الاستلام بعد أن يحوّلها المستودع ويصلك الإشعار.`,
+        code: 'STOCK_REQUEST_NOT_TRANSFERRED',
+      });
     }
-    if (!row.sourceStoreNumber) {
-      throw new ConflictException('Approved request has no source warehouse');
-    }
-
-    const lines = row.items.filter((i) => Number(i.approvedBaseQty ?? 0) > 0);
-    if (!lines.length) {
-      throw new ConflictException('Nothing was approved on this request');
+    if (row.status !== 'transferred') {
+      throw new ConflictException(`Cannot confirm a request that is ${row.status}`);
     }
 
-    const rep = row.repId ? await this.reps.findOne({ where: { id: row.repId } }) : null;
-
-    // The voucher's itemQty is a quantity in the line's CHOSEN unit, and the
-    // service multiplies it by the unit factor it resolves itself. Approved
-    // quantities here are in POOL units, so they have to be divided back — or
-    // 18 pieces are received as 18 cartons. Sending no unit at all yields a
-    // factor of 1, which is exactly right for a base-pool line.
-    const transactions = await Promise.all(
-      lines.map(async (i) => {
-        const approved = Number(i.approvedBaseQty);
-        const base = {
-          itemNumber: i.itemNumber,
-          itemName: i.itemName,
-          unitPrice: '0',
-          fromStoreNumber: row.sourceStoreNumber!,
-          toStoreNumber: row.vanStoreNumber,
-        };
-        // Base pool: move the approved pieces as-is, with no unit to re-scale them.
-        if (!i.stockUnitCode || !i.itemUnitId) {
-          return { ...base, itemQty: approved.toFixed(3) };
-        }
-        // Variant pool: the unit must travel with the line or the goods land in
-        // the item's base pool. Factor comes from item_units, never from the
-        // snapshot — the voucher service resolves the same row and would
-        // disagree with a stale one.
-        const iu = await this.itemUnits.findOne({ where: { id: i.itemUnitId } });
-        const factor = iu && iu.qty > 0 ? iu.qty : 1;
-        return {
-          ...base,
-          itemUnitId: i.itemUnitId,
-          unitName: i.unitName ?? undefined,
-          itemQty: (approved / factor).toFixed(3),
-        };
-      }),
+    const [confirmed]: [unknown[], number] = await this.repo.query(
+      `UPDATE stock_requests SET status = 'received', received_at = now()
+        WHERE id = $1 AND status = 'transferred' AND deleted_at IS NULL
+        RETURNING id`,
+      [row.id],
     );
+    if (confirmed.length === 0) {
+      const now = await this.findOneOrThrow(row.id);
+      if (now.status === 'received') return now;
+      throw new ConflictException(`Cannot confirm a request that is ${now.status}`);
+    }
 
-    const voucherNumber = await this.transferOnce(row, {
-      transKind: 'TRANSFER',
-      userCode: rep?.code ?? user.sub,
-      isPosted: true,
-      transactions,
-    } as CreateVoucherDto);
-
+    const approver = row.approvedBy ?? row.reviewerUser;
+    if (approver) {
+      const rep = row.repId ? await this.reps.findOne({ where: { id: row.repId } }) : null;
+      const who = rep?.nameAr ?? rep?.code ?? null;
+      await this.notifications.notifyUser(approver, {
+        kind: 'stock-request.received',
+        titleAr: `أكّد ${who ?? 'المندوب'} استلام بضاعة الطلب ${row.requestNumber}`,
+        titleEn: `${who ?? 'The salesman'} confirmed receiving stock request ${row.requestNumber}`,
+        refType: 'stock-request',
+        refId: row.id,
+      });
+    }
     this.events.emit('stock-request.received', {
       id: row.id,
       requestNumber: row.requestNumber,
       repId: row.repId,
-      voucherNumber,
+      status: 'received',
+      voucherNumber: row.transferVoucherNumber ?? null,
     });
     return this.findOneOrThrow(row.id);
   }
@@ -493,8 +473,8 @@ export class StockRequestsService {
       voucherNumber = (await this.vouchers.create(voucher)).voucherNumber;
     } catch (e) {
       await this.repo.query(
-        `UPDATE stock_requests SET status = 'approved', received_at = NULL
-          WHERE id = $1 AND status = 'received' AND transfer_voucher_number IS NULL`,
+        `UPDATE stock_requests SET status = 'approved', transferred_at = NULL
+          WHERE id = $1 AND status = 'transferred' AND transfer_voucher_number IS NULL`,
         [row.id],
       );
       throw e;
@@ -505,14 +485,14 @@ export class StockRequestsService {
 
   private async claim(row: StockRequest): Promise<void> {
     const [claimedRows]: [unknown[], number] = await this.repo.query(
-      `UPDATE stock_requests SET status = 'received', received_at = now()
+      `UPDATE stock_requests SET status = 'transferred', transferred_at = now()
         WHERE id = $1 AND status = 'approved' AND deleted_at IS NULL
         RETURNING id`,
       [row.id],
     );
     if (claimedRows.length > 0) return;
     const now = await this.repo.findOne({ where: { id: row.id }, withDeleted: true });
-    if (now?.status === 'received') throw this.alreadyLoaded(now);
+    if (now?.status === 'transferred' || now?.status === 'received') throw this.alreadyLoaded(now);
     throw new ConflictException(
       `Stock request ${row.requestNumber} is ${now?.status ?? 'deleted'}, so it cannot be loaded. Only an approved request can.`,
     );
@@ -529,8 +509,10 @@ export class StockRequestsService {
   private async notifyLoaded(row: StockRequest, voucherNumber: string): Promise<void> {
     await this.notifications.notifyUser(row.requesterUser, {
       kind: 'stock-request.decided',
-      titleAr: `تم تحميل طلب البضاعة ${row.requestNumber} — سند ${voucherNumber}`,
-      titleEn: `Stock request ${row.requestNumber} loaded — voucher ${voucherNumber}`,
+      titleAr: `تم تحويل بضاعة الطلب ${row.requestNumber} — سند ${voucherNumber}`,
+      titleEn: `Stock request ${row.requestNumber} transferred — voucher ${voucherNumber}`,
+      bodyAr: 'تحقّق من البضاعة ثم اضغط «استلمت البضاعة».',
+      bodyEn: 'Check the goods, then tap "Received the goods".',
       refType: 'stock-request',
       refId: row.id,
     });
@@ -538,6 +520,7 @@ export class StockRequestsService {
       id: row.id,
       requestNumber: row.requestNumber,
       repId: row.repId,
+      status: 'transferred',
       voucherNumber,
     });
   }
@@ -600,10 +583,45 @@ export class StockRequestsService {
     await this.assertCan(user, 'canApproveStockRequest', CANNOT_DECIDE);
     const row = await this.findOneOrThrow(id);
     if (row.repId) await this.repScope.assertCanSeeRep(user, row.repId);
+    await this.assertTransferFits(row, voucherNumber);
     await this.claim(row);
     await this.repo.update({ id: row.id }, { transferVoucherNumber: voucherNumber });
     await this.notifyLoaded(row, voucherNumber);
     return this.findOneOrThrow(row.id);
+  }
+
+  /**
+   * An existing voucher may close a request only if it really is the load: a
+   * TRANSFER into this request's van that no other request already claims.
+   * Otherwise the salesman would be told to check goods that never left.
+   */
+  private async assertTransferFits(row: StockRequest, voucherNumber: string): Promise<void> {
+    const [v]: Array<{ trans_kind: string; to_stores: string | null }> = await this.dataSource.query(
+      `SELECT h.trans_kind,
+              (SELECT string_agg(DISTINCT t.to_store_number, ',')
+                 FROM voucher_transactions t WHERE t.voucher_number = h.voucher_number) AS to_stores
+         FROM voucher_headers h WHERE h.voucher_number = $1`,
+      [voucherNumber],
+    );
+    if (!v) throw new BadRequestException(`لا يوجد سند بالرقم ${voucherNumber}`);
+    if (v.trans_kind !== 'TRANSFER') {
+      throw new BadRequestException(`السند ${voucherNumber} ليس سند تحويل`);
+    }
+    if (!(v.to_stores ?? '').split(',').includes(row.vanStoreNumber)) {
+      throw new BadRequestException(
+        `السند ${voucherNumber} لا يحوّل إلى فان هذا الطلب (${row.vanStoreNumber})`,
+      );
+    }
+    const [other]: Array<{ request_number: string }> = await this.dataSource.query(
+      `SELECT request_number FROM stock_requests
+        WHERE transfer_voucher_number = $1 AND id <> $2 AND deleted_at IS NULL`,
+      [voucherNumber, row.id],
+    );
+    if (other) {
+      throw new ConflictException(
+        `السند ${voucherNumber} مربوط مسبقًا بالطلب ${other.request_number}`,
+      );
+    }
   }
 
   /**

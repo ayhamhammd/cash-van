@@ -295,5 +295,12 @@ export class EventBridgeService {
   @OnEvent('stock-request.received')
   onStockReceived(p: Record<string, unknown>): void {
     this.gateway.broadcastForRep('stock-request.received', p, repIdOf(p));
+    // The office transferred the goods: the salesman now has to check them and
+    // confirm, so his device rings. Its own event name — an older app reads any
+    // non-approved `stock-request.decided` as a rejection.
+    const repId = repIdOf(p);
+    if (repId && p.status === 'transferred') {
+      this.gateway.emitToRep(repId, 'stock-request.transferred', p);
+    }
   }
 }

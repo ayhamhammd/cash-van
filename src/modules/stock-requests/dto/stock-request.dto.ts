@@ -23,6 +23,7 @@ export const STOCK_REQUEST_STATUSES: StockRequestStatus[] = [
   'approved',
   'rejected',
   'cancelled',
+  'transferred',
   'received',
 ];
 

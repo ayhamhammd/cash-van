@@ -97,15 +97,19 @@ describe('StockRequestsService — taking back an approval before receipt', () =
     expect(row.approvedBy).toBeNull();
   });
 
-  it('refuses to reject once the goods were received', async () => {
+  it('refuses to reject once the goods were transferred', async () => {
     const received = request({ status: 'received', transferVoucherNumber: 'TR-9', approvedBy: 'boss' });
     await expect(makeSvc(received).svc.reject(received.id, 'late', admin)).rejects.toThrow(
       ConflictException,
     );
+    const transferred = request({ status: 'transferred', transferVoucherNumber: 'TR-11' });
+    await expect(makeSvc(transferred).svc.reject(transferred.id, 'late', admin)).rejects.toThrow(
+      /already transferred on voucher TR-11/,
+    );
     // Approved, but the office already attached the transfer that filled it.
     const filled = request({ status: 'approved', transferVoucherNumber: 'TR-10' });
     await expect(makeSvc(filled).svc.reject(filled.id, 'late', admin)).rejects.toThrow(
-      /already received on voucher TR-10/,
+      /already transferred on voucher TR-10/,
     );
   });
 
@@ -133,9 +137,11 @@ describe('StockRequestsService — taking back an approval before receipt', () =
     expect(notified).toEqual([]);
   });
 
-  it('never deletes a received request or a pending one', async () => {
+  it('never deletes a transferred or received request, or a pending one', async () => {
     const received = request({ status: 'received', transferVoucherNumber: 'TR-9' });
     await expect(makeSvc(received).svc.softDelete(received.id, admin)).rejects.toThrow(ConflictException);
+    const transferred = request({ status: 'transferred', transferVoucherNumber: 'TR-12' });
+    await expect(makeSvc(transferred).svc.softDelete(transferred.id, admin)).rejects.toThrow(ConflictException);
     const pending = request();
     await expect(makeSvc(pending).svc.softDelete(pending.id, admin)).rejects.toThrow(ConflictException);
   });

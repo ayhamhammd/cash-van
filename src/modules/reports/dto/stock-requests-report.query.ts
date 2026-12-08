@@ -42,7 +42,7 @@ export class StockRequestsReportQueryDto {
   @ApiPropertyOptional({
     enum: ['yes', 'no'],
     description:
-      "yes = the goods reached the van (status received). no = approved but not received yet. " +
+      "yes = the office transferred the goods (status transferred or received). no = approved, not transferred yet. " +
       'Pending, rejected and cancelled requests can never be received, so they are in neither.',
   })
   @IsOptional()

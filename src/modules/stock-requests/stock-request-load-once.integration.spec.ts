@@ -8,7 +8,11 @@ const run = HAS_DB ? describe : describe.skip;
 const P = 'ZZLOAD';
 const REQUESTER = '00000000-0000-4000-8000-00000000a001';
 
-run('a stock request moves the goods once (real DB)', () => {
+/**
+ * The office's transfer is the ONLY thing that moves a request's goods; the
+ * salesman's "received the goods" is a confirmation that he checked them.
+ */
+run('a stock request moves the goods once, by the office transfer (real DB)', () => {
   let ds: DataSource;
   let vouchersMade: string[];
   let failNextVoucher: boolean;
@@ -37,11 +41,12 @@ run('a stock request moves the goods once (real DB)', () => {
     const svc = Object.create(StockRequestsService.prototype) as Record<string, unknown>;
     svc.repo = ds.getRepository('StockRequest');
     svc.reps = { findOne: async () => null };
-    svc.itemUnits = { findOne: async () => null };
     svc.repScope = { assertCanSeeRep: async () => undefined };
     svc.notifications = { notifyUser: async () => undefined };
     svc.events = { emit: () => undefined };
     svc.assertCan = async () => undefined;
+    // The outside voucher in these tests does not exist; its own checks are not under test.
+    svc.assertTransferFits = async () => undefined;
     svc.vouchers = {
       create: async () => {
         await new Promise((r) => setTimeout(r, 20));
@@ -60,6 +65,8 @@ run('a stock request moves the goods once (real DB)', () => {
   const rep = { sub: REQUESTER } as never;
   const office = { sub: 'office' } as never;
   const officeTransfer = { userCode: 'admin', transactions: [] } as never;
+  const statusOf = async (id: string) =>
+    (await q(`SELECT status, transfer_voucher_number, transferred_at, received_at FROM stock_requests WHERE id = $1`, [id]))[0];
 
   beforeAll(async () => {
     ds = new DataSource({
@@ -87,61 +94,80 @@ run('a stock request moves the goods once (real DB)', () => {
     await ds.destroy();
   });
 
-  it('refuses the office transfer after the salesman received it — the reported case', async () => {
+  it('the salesman cannot confirm before the office transfers — and nothing moves', async () => {
     const id = await approvedRequest('A');
     const svc = makeService();
 
-    await svc.markReceived(id, rep);
-    await expect(svc.fulfilWithTransfer(id, officeTransfer, office)).rejects.toThrow(
-      /already loaded onto the van by voucher TRF-ZZLOAD-1/,
-    );
-
-    expect(vouchersMade).toEqual([`TRF-${P}-1`]);
+    await expect(svc.markReceived(id, rep)).rejects.toThrow(/لم يتم تحويل/);
+    expect(vouchersMade).toEqual([]);
+    expect((await statusOf(id)).status).toBe('approved');
   });
 
-  it('refuses the salesman receipt after the office transferred it', async () => {
+  it('transfer moves the goods, then the confirmation moves nothing more', async () => {
     const id = await approvedRequest('B');
     const svc = makeService();
 
     await svc.fulfilWithTransfer(id, officeTransfer, office);
-    await expect(svc.markReceived(id, rep)).rejects.toThrow(/already loaded/);
+    let row = await statusOf(id);
+    expect(row.status).toBe('transferred');
+    expect(row.transfer_voucher_number).toBe(`TRF-${P}-1`);
+    expect(row.transferred_at).not.toBeNull();
+    expect(row.received_at).toBeNull();
 
+    await svc.markReceived(id, rep);
+    row = await statusOf(id);
+    expect(row.status).toBe('received');
+    expect(row.received_at).not.toBeNull();
+    expect(vouchersMade).toEqual([`TRF-${P}-1`]);
+  });
+
+  it('a repeated confirmation (offline retry) answers with the confirmed request', async () => {
+    const id = await approvedRequest('C');
+    const svc = makeService();
+    await svc.fulfilWithTransfer(id, officeTransfer, office);
+
+    const results = await Promise.all([svc.markReceived(id, rep), svc.markReceived(id, rep)]);
+    expect(results.map((r) => r.status)).toEqual(['received', 'received']);
     expect(vouchersMade).toHaveLength(1);
   });
 
-  it('moves the goods once when both press at the same moment', async () => {
-    const id = await approvedRequest('C');
+  it('two office transfers at the same moment load it once', async () => {
+    const id = await approvedRequest('D');
     const svc = makeService();
 
     const results = await Promise.allSettled([
-      svc.markReceived(id, rep),
+      svc.fulfilWithTransfer(id, officeTransfer, office),
       svc.fulfilWithTransfer(id, officeTransfer, office),
     ]);
 
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(vouchersMade).toHaveLength(1);
-    const [row] = await q(`SELECT status, transfer_voucher_number FROM stock_requests WHERE id = $1`, [id]);
-    expect(row).toEqual({ status: 'received', transfer_voucher_number: vouchersMade[0] });
+    const row = await statusOf(id);
+    expect(row).toMatchObject({ status: 'transferred', transfer_voucher_number: vouchersMade[0] });
   });
 
   it('opens the request again when the transfer itself fails', async () => {
-    const id = await approvedRequest('D');
+    const id = await approvedRequest('E');
     const svc = makeService();
     failNextVoucher = true;
 
     await expect(svc.fulfilWithTransfer(id, officeTransfer, office)).rejects.toThrow(/voucher refused/);
-    const [row] = await q(`SELECT status FROM stock_requests WHERE id = $1`, [id]);
+    const row = await statusOf(id);
     expect(row.status).toBe('approved');
+    expect(row.transferred_at).toBeNull();
 
-    await svc.markReceived(id, rep);
+    await svc.fulfilWithTransfer(id, officeTransfer, office);
     expect(vouchersMade).toHaveLength(1);
   });
 
-  it('refuses to record an outside transfer on a request that was already loaded', async () => {
-    const id = await approvedRequest('E');
+  it('an outside transfer linked to the request also waits for the confirmation', async () => {
+    const id = await approvedRequest('F');
     const svc = makeService();
 
-    await svc.markReceived(id, rep);
+    await svc.attachTransfer(id, 'TRF-OUTSIDE', office);
+    expect(await statusOf(id)).toMatchObject({ status: 'transferred', transfer_voucher_number: 'TRF-OUTSIDE' });
     await expect(svc.attachTransfer(id, 'TRF-OTHER', office)).rejects.toThrow(/already loaded/);
+    await expect(svc.fulfilWithTransfer(id, officeTransfer, office)).rejects.toThrow(/already loaded/);
+    expect(vouchersMade).toEqual([]);
   });
 });

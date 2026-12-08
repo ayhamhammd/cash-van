@@ -1175,8 +1175,8 @@ export class ErpOutboxService {
    *
    * Informational only — it tells the warehouse what a van is owed. No stock
    * moves from it. The movement reaches the ERP separately, as the TRANSFER
-   * voucher the van raises on receipt, and pushing both as movements here would
-   * double every request.
+   * voucher the office posts against the request, and pushing both as movements
+   * here would double every request.
    *
    * Lines granted zero are dropped: the manager reviewed and refused them, so
    * putting them in front of the warehouse as work would be wrong.
@@ -1189,7 +1189,7 @@ export class ErpOutboxService {
       relations: { items: true },
     });
     if (!req) return null;
-    if (req.status !== 'approved' && req.status !== 'received') {
+    if (req.status !== 'approved' && req.status !== 'transferred' && req.status !== 'received') {
       // Queued then rejected/cancelled before the drain ran. Nothing to send,
       // and nothing that will change — dead-letter rather than retry forever.
       throw new TerminalPayloadError(
