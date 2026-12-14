@@ -37,6 +37,31 @@ import {
 const ERP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isErpUuid = (v: string): boolean => ERP_UUID.test(v);
 
+/** One row of the "not yet in the ERP" screen (`GET erp/outbox/inbox`). */
+export interface ErpInboxItem {
+  id: string;
+  kind: ErpOutboxKind;
+  ref: string;
+  /** The number people know the document by — a collection's, not its uuid. */
+  number: string | null;
+  status: ErpOutboxStatus;
+  attempts: number;
+  error: string | null;
+  /** What the ERP called it, once it took it. */
+  resultRef: string | null;
+  /** The rep's code: whose van it came from. */
+  userCode: string | null;
+  customerNumber: string | null;
+  customerName: string | null;
+  /** The document's own date — the sale or the collection, not the queueing. */
+  documentDate: string | null;
+  /** JOD major. Null for kinds that carry no amount (a customer, a request). */
+  amount: number | null;
+  createdAt: string;
+  updatedAt: string;
+  chequeGaps?: ChequeGap[];
+}
+
 /**
  * Attempts before a document the ERP REJECTED (a 4xx) is dead-lettered.
  *
@@ -298,6 +323,123 @@ export class ErpOutboxService {
         ...(gaps.length ? { chequeGaps: gaps } : {}),
       });
     });
+  }
+
+  /**
+   * What has not reached the ERP yet, for the office screen beside the sync
+   * inbox — same response shape (`items`, `total`, `pending`, `failed`), so it
+   * reads the same way.
+   *
+   * WHY NOT `list()`: that is the admin monitor on the export page. It returns a
+   * document's number and its error and nothing else, caps at 200 with no
+   * counts, and the office cannot act on "INV-7000293 failed" without knowing
+   * whose van it came from, which customer, and when. Those come from the
+   * document itself, joined here in one query rather than one lookup per row:
+   *
+   *  - most kinds carry a voucher number as `ref` → voucher_headers
+   *  - PAYMENT carries the collection's uuid → collections, and its rep
+   *  - CUSTOMER / CUSTOMER_AREA / CUSTOMER_SALESMAN carry a customer number
+   *
+   * Counts are whole-table, like the sync inbox's, so the cards stay true when
+   * the backlog is longer than a page. `total` is the current tab's.
+   */
+  async inbox(q: { status?: 'pending' | 'failed' | 'posted'; offset?: number; limit?: number }): Promise<{
+    items: ErpInboxItem[];
+    total: number;
+    pending: number;
+    failed: number;
+  }> {
+    const groups: Record<'pending' | 'failed' | 'posted', ErpOutboxStatus[]> = {
+      pending: ['pending'],
+      failed: ['failed', 'dead_letter'],
+      posted: ['posted'],
+    };
+    const statuses = q.status ? groups[q.status] : (['pending', 'failed', 'dead_letter', 'posted'] as ErpOutboxStatus[]);
+    const limit = Math.min(Math.max(q.limit ?? 50, 1), 200);
+    const offset = Math.max(q.offset ?? 0, 0);
+
+    const em = this.outbox.manager;
+    const raw: Array<Record<string, unknown>> = await em.query(
+      `SELECT o.id, o.kind, o.ref, o.status, o.attempts, o.error, o.result_ref,
+              o.created_at, o.updated_at,
+              COALESCE(vh.user_code, r.code)                         AS user_code,
+              COALESCE(col.collection_number, vh.voucher_number)     AS number,
+              COALESCE(cv.name_ar, cv.customer_name,
+                       cc.name_ar, cc.customer_name,
+                       ck.name_ar, ck.customer_name)                 AS customer_name,
+              COALESCE(vh.customer_number, cc.customer_number, ck.customer_number) AS customer_number,
+              COALESCE(vh.in_date, col.collected_at)                 AS document_date,
+              CASE WHEN col.id IS NOT NULL THEN col.amount / 1000.0
+                   ELSE vh.net_total::numeric END                    AS amount
+         FROM erp_outbox o
+         LEFT JOIN voucher_headers vh ON vh.voucher_number = o.ref
+         LEFT JOIN collections col    ON o.kind = 'PAYMENT' AND col.id::text = o.ref
+         LEFT JOIN reps r             ON r.id = col.rep_id
+         LEFT JOIN customers cv       ON cv.customer_number = vh.customer_number
+         LEFT JOIN customers cc       ON cc.id = col.customer_id
+         LEFT JOIN customers ck       ON o.kind IN ('CUSTOMER', 'CUSTOMER_AREA', 'CUSTOMER_SALESMAN')
+                                     AND ck.customer_number = o.ref
+        WHERE o.status = ANY($1)
+        ORDER BY o.created_at DESC
+        LIMIT $2 OFFSET $3`,
+      [statuses, limit, offset],
+    );
+
+    const [counts]: Array<{ total: string; pending: string; failed: string }> = await em.query(
+      `SELECT count(*) FILTER (WHERE status = ANY($1))                    AS total,
+              count(*) FILTER (WHERE status = 'pending')                  AS pending,
+              count(*) FILTER (WHERE status IN ('failed', 'dead_letter')) AS failed
+         FROM erp_outbox`,
+      [statuses],
+    );
+
+    // A receipt waiting on cheque details is offered "Complete cheque", not
+    // Retry — see list() for why a Retry there only teaches people the queue
+    // is broken.
+    const paymentIds = raw
+      .filter((r) => r.kind === 'PAYMENT' && r.status !== 'posted')
+      .map((r) => String(r.ref));
+    const gapsBy = new Map<string, ChequeGap[]>();
+    if (paymentIds.length) {
+      const [cols, cheques] = await Promise.all([
+        this.collections.find({ where: { id: In(paymentIds) }, select: { id: true, method: true } }),
+        this.cheques.find({
+          where: { collectionId: In(paymentIds) },
+          select: { id: true, collectionId: true, chequeNumber: true, dueDate: true },
+        }),
+      ]);
+      for (const col of cols) {
+        if (col.method !== 'cheque') continue;
+        const gaps = chequeGaps(cheques.filter((ch) => ch.collectionId === col.id));
+        if (gaps.length) gapsBy.set(col.id, gaps);
+      }
+    }
+
+    const items: ErpInboxItem[] = raw.map((r) => ({
+      id: String(r.id),
+      kind: r.kind as ErpOutboxKind,
+      ref: String(r.ref),
+      number: (r.number as string | null) ?? null,
+      status: r.status as ErpOutboxStatus,
+      attempts: Number(r.attempts) || 0,
+      error: (r.error as string | null) ?? null,
+      resultRef: (r.result_ref as string | null) ?? null,
+      userCode: (r.user_code as string | null) ?? null,
+      customerNumber: (r.customer_number as string | null) ?? null,
+      customerName: (r.customer_name as string | null) ?? null,
+      documentDate: r.document_date ? new Date(r.document_date as string).toISOString() : null,
+      amount: r.amount != null ? Number(r.amount) : null,
+      createdAt: new Date(r.created_at as string).toISOString(),
+      updatedAt: new Date(r.updated_at as string).toISOString(),
+      ...(gapsBy.has(String(r.ref)) ? { chequeGaps: gapsBy.get(String(r.ref)) } : {}),
+    }));
+
+    return {
+      items,
+      total: Number(counts?.total ?? 0),
+      pending: Number(counts?.pending ?? 0),
+      failed: Number(counts?.failed ?? 0),
+    };
   }
 
   /**

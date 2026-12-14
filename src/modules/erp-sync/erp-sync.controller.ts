@@ -26,6 +26,7 @@ import { ErpSyncService } from './erp-sync.service';
 import { ErpOutboxService } from './erp-outbox.service';
 import { ErpOutboxSweepService } from './erp-outbox-sweep.service';
 import { ErpOutboxStatus } from './entities/erp-outbox.entity';
+import { ErpInboxQueryDto } from './dto/erp-inbox-query.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -296,6 +297,22 @@ export class ErpSyncController {
     return this.outbox.list(status);
   }
 
+  @Get('outbox/inbox')
+  // Managers as well as admins, as on the sync inbox it sits beside: whoever
+  // chases a sale that never left the phone also chases one that never reached
+  // the ERP, and needs to see whose van and which customer to do it.
+  @Roles('admin', 'manager')
+  @ApiOperation({
+    summary: 'Documents not yet in the ERP',
+    description:
+      'The outbox as the office reads it: each row with its rep, customer, document date and ' +
+      'amount, plus whole-table counts. status=pending|failed|posted; failed includes dead letters.',
+  })
+  @ApiOkResponse({ description: '{ items, total, pending, failed }' })
+  outboxInbox(@Query() q: ErpInboxQueryDto) {
+    return this.outbox.inbox(q);
+  }
+
   // Declared before outbox/:id/retry, which would otherwise read "dead-letters" as an id.
   @Post('outbox/dead-letters/retry')
   @ApiOperation({
@@ -311,7 +328,10 @@ export class ErpSyncController {
   }
 
   @Post('outbox/:id/retry')
-  @ApiOperation({ summary: 'Retry an outbound push', description: 'Re-attempt one queued/failed/dead-letter row. Admin only.' })
+  // A manager can retry from the "not in the ERP" screen, as from the sync
+  // inbox. Safe to hand out: a push is idempotent on its externalId.
+  @Roles('admin', 'manager')
+  @ApiOperation({ summary: 'Retry an outbound push', description: 'Re-attempt one queued/failed/dead-letter row. Admin or manager.' })
   @ApiOkResponse({ description: 'The updated outbox row' })
   outboxRetry(@Param('id', ParseUUIDPipe) id: string) {
     return this.outbox.retry(id);
