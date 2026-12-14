@@ -76,6 +76,18 @@ export class Customer extends BaseEntity {
   @Column({ name: 'rep_source', type: 'text', nullable: true })
   repSource?: RepSource | null;
 
+  /**
+   * The salesman code the ERP reported for this customer on the last pull, and
+   * when. Lets the pull apply only what CHANGED in the ERP rather than copying
+   * its state over VanFlow's — see erp-sync/customer-salesman-sync.ts. Null
+   * `erpSalesmanSeenAt` means no pull has read this customer yet.
+   */
+  @Column({ name: 'erp_salesman_code', type: 'text', nullable: true })
+  erpSalesmanCode?: string | null;
+
+  @Column({ name: 'erp_salesman_seen_at', type: 'timestamptz', nullable: true })
+  erpSalesmanSeenAt?: Date | null;
+
   @Index('idx_customers_location')
   @Column({ name: 'location_id', type: 'uuid', nullable: true })
   locationId?: string | null;

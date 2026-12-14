@@ -51,6 +51,7 @@ import {
 } from './order-invoice-sale';
 import { ErpOutboxKind } from './entities/erp-outbox.entity';
 import { buildStoreResolver, repeatedStockRows, UNSTABLE_SNAPSHOT_MESSAGE } from './van-stock-snapshot';
+import { decideSalesmanSync, normalizeSalesmanCode } from './customer-salesman-sync';
 
 const ORDER_INVOICE_REREAD = 'erp_invoice_order_reread';
 
@@ -396,6 +397,23 @@ interface ErpCustomer {
   taxExemptionReason?: string | null;
   taxExemptionValidFrom?: string | null; // ISO
   taxExemptionValidTo?: string | null;   // ISO
+  /**
+   * The salesman the customer belongs to in the ERP, by code. ABSENT on an ERP
+   * from before the field existed — which is not the same as null ("nobody"),
+   * and customer-salesman-sync.ts depends on telling the two apart.
+   */
+  salesmanCode?: string | null;
+}
+
+/** What one customer pull needs to sync salesmen, loaded once per pull. */
+interface SalesmanSyncRun {
+  repIdByCode: Map<string, string>;
+  codeByRepId: Map<string, string>;
+  /** Customers whose VanFlow salesman change has not reached the ERP yet. */
+  inFlight: Set<string>;
+  applied: number;
+  pushed: number;
+  unknown: Map<string, number>;
 }
 
 /** A per-customer aging row from the ERP `GET /api/v1/ar/aging`. */
@@ -2362,12 +2380,96 @@ export class ErpSyncService {
   }
 
   /** Pull ERP customers → upsert cash-van customers (keyed by code == customer_number). */
+  /**
+   * Everything the salesman half of a customer pull needs, read once: every rep
+   * by code and code by rep, and which customers have a VanFlow salesman change
+   * still on its way to the ERP. There is one CUSTOMER_SALESMAN outbox row per
+   * customer, so "not yet delivered" is simply a row that is not `posted` — a
+   * refused one included, since applying the ERP's value over it would undo the
+   * VanFlow change that is sitting in the sync inbox waiting for someone.
+   */
+  private async salesmanSyncRun(): Promise<SalesmanSyncRun> {
+    const reps = await this.reps.find({ select: { id: true, code: true } });
+    const repIdByCode = new Map<string, string>();
+    const codeByRepId = new Map<string, string>();
+    for (const r of reps) {
+      const code = normalizeSalesmanCode(r.code);
+      if (!code) continue;
+      repIdByCode.set(code, r.id);
+      codeByRepId.set(r.id, code);
+    }
+    const rows: Array<{ ref: string }> = await this.dataSource.query(
+      `SELECT ref FROM erp_outbox WHERE kind = 'CUSTOMER_SALESMAN' AND status <> 'posted'`,
+    );
+    return {
+      repIdByCode,
+      codeByRepId,
+      inFlight: new Set(rows.map((r) => r.ref)),
+      applied: 0,
+      pushed: 0,
+      unknown: new Map(),
+    };
+  }
+
+  /**
+   * Bring one customer's salesman in line with the ERP, by the rules in
+   * customer-salesman-sync.ts. Mutates `cust` (the caller saves it) and returns
+   * true when VanFlow's salesman should be sent to the ERP instead.
+   *
+   * Deliberately emits no `erp.customer.salesman`: that event means "VanFlow
+   * changed it, tell the ERP", and a value that came FROM the ERP sent back to
+   * it would be an echo at best and a loop at worst. The pull's own
+   * `customer.changed`, with no repId, already tells every van — the new owner
+   * and the previous one — to re-read its customers.
+   */
+  private syncSalesmanFromErp(cust: Customer, c: ErpCustomer, run: SalesmanSyncRun): boolean {
+    const decision = decideSalesmanSync({
+      erpCode: c.salesmanCode,
+      seenBefore: cust.erpSalesmanSeenAt != null,
+      lastSeen: cust.erpSalesmanCode,
+      localCode: cust.repId ? run.codeByRepId.get(cust.repId) ?? null : null,
+      pushInFlight: run.inFlight.has(cust.customerNumber),
+      repExists: (code) => run.repIdByCode.has(code),
+    });
+
+    const record = () => {
+      cust.erpSalesmanCode = normalizeSalesmanCode(c.salesmanCode);
+      cust.erpSalesmanSeenAt = new Date();
+    };
+
+    switch (decision.kind) {
+      case 'ignore':
+        return false;
+      case 'keep':
+        if (decision.record) record();
+        return false;
+      case 'apply':
+        cust.repId = decision.code ? run.repIdByCode.get(decision.code)! : null;
+        // Chosen by a person in the ERP, so DIRECT: an area change here must not
+        // quietly move the customer off the salesman the office picked there.
+        cust.repSource = decision.code ? 'DIRECT' : null;
+        record();
+        run.applied += 1;
+        return false;
+      case 'push':
+        record();
+        run.pushed += 1;
+        return true;
+      case 'unknownRep':
+        // Not recorded, so the next pull tries again — and succeeds the moment a
+        // rep with this code exists.
+        run.unknown.set(decision.code, (run.unknown.get(decision.code) ?? 0) + 1);
+        return false;
+    }
+  }
+
   private async pullCustomers(): Promise<number> {
     const pageSize = 100;
     let page = 1;
     let total = Number.POSITIVE_INFINITY;
     let processed = 0;
     const seen = new Set<string>();
+    const salesmen = await this.salesmanSyncRun();
     while (processed < total) {
       const { data, total: t } = await this.erp.list<ErpCustomer>('customers', { page, pageSize });
       total = t;
@@ -2429,12 +2531,29 @@ export class ErpSyncService {
         cust.taxExemptionValidTo = c.taxExemptionValidTo
           ? new Date(c.taxExemptionValidTo)
           : null;
+        const pushSalesman = this.syncSalesmanFromErp(cust, c, salesmen);
         await this.customers.save(cust);
         await this.upsertIdMap('customer', String(c.id), c.code ?? null, cust.customerNumber);
+        // Queued AFTER the save: the push reads the customer when it sends, and
+        // must find it — a customer this pull just created has no row before.
+        if (pushSalesman) await this.outbox.requeueLatest('CUSTOMER_SALESMAN', cust.customerNumber);
       }
       processed += data.length;
       page += 1;
       if (page > 200) break; // safety cap (20k customers)
+    }
+    if (salesmen.applied || salesmen.pushed || salesmen.unknown.size) {
+      // The unknown codes are the actionable part: a salesman the ERP assigns
+      // customers to who has no rep here. Those customers stay as they are
+      // until a rep with that code exists, and nothing else would say so.
+      const unknown = [...salesmen.unknown.entries()]
+        .map(([code, n]) => `${code} (${n})`)
+        .join(', ');
+      this.logger.log(
+        `customer salesmen: ${salesmen.applied} taken from the ERP, ` +
+          `${salesmen.pushed} sent to it` +
+          (unknown ? `; no VanFlow rep for ERP salesman ${unknown}` : ''),
+      );
     }
     // Customers deleted in the ERP → soft-delete locally (keeps their vouchers/
     // collections intact and readable; guarded against an empty pull).
