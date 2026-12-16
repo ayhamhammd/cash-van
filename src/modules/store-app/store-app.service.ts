@@ -472,6 +472,33 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
 
   // ── Dashboard ─────────────────────────────────────────────────────────────
 
+  /** Orders still waiting for their salesman (RECEIVED / CONFIRMED), oldest first — the "deliver it first" rule. */
+  async openOrders(visibleRepIds: string[] | null): Promise<Array<{
+    id: string; storeOrderNumber: string; customerId: string | null; customerNumber: string | null; status: StoreOrderStatus;
+  }>> {
+    await this.requireEnabled();
+    const rows: Array<{ id: string; store_order_number: string; customer_id: string | null; customer_number: string | null; status: StoreOrderStatus }> =
+      await this.dataSource.query(
+        `SELECT * FROM (
+           SELECT so.id, so.store_order_number, c.id AS customer_id, so.customer_number, so.created_at,
+                  ${STORE_ORDER_STATUS_SQL} AS status
+             FROM store_orders so
+             LEFT JOIN voucher_headers vh ON vh.id = so.voucher_id
+             LEFT JOIN customers c ON c.customer_number = so.customer_number
+            WHERE so.cancelled_at IS NULL AND so.sale_voucher_number IS NULL
+              ${visibleRepIds ? 'AND so.rep_id = ANY($1)' : ''}
+         ) x WHERE x.status IN ('RECEIVED', 'CONFIRMED') ORDER BY x.created_at LIMIT 500`,
+        visibleRepIds ? [visibleRepIds] : [],
+      );
+    return rows.map((r) => ({
+      id: r.id,
+      storeOrderNumber: r.store_order_number,
+      customerId: r.customer_id,
+      customerNumber: r.customer_number,
+      status: r.status,
+    }));
+  }
+
   async list(query: StoreOrderListQuery, visibleRepIds: string[] | null): Promise<{
     items: Array<Record<string, unknown>>;
     total: number;

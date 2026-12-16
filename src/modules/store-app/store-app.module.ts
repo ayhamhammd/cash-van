@@ -12,6 +12,7 @@ import { StoreAppCustomer } from './entities/store-app-customer.entity';
 import { StoreOrder } from './entities/store-order.entity';
 import { StoreAppController, StoreAppCustomersController, StoreOrdersController } from './store-app.controller';
 import { StoreAppCustomersService } from './store-app-customers.service';
+import { StoreAppPricesService } from './store-app-prices.service';
 import { StoreAppService } from './store-app.service';
 import { StoreClient } from './store-client';
 import { StoreIntegrationController } from './store-integration.controller';
@@ -31,7 +32,7 @@ import { StoreIntegrationGuard } from './store-integration.guard';
     UsersModule,
   ],
   controllers: [StoreIntegrationController, StoreOrdersController, StoreAppController, StoreAppCustomersController],
-  providers: [StoreAppService, StoreAppCustomersService, StoreClient, StoreIntegrationGuard],
+  providers: [StoreAppService, StoreAppCustomersService, StoreAppPricesService, StoreClient, StoreIntegrationGuard],
   exports: [StoreAppService, StoreAppCustomersService],
 })
 export class StoreAppModule {}

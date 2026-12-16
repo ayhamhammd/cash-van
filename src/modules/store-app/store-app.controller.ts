@@ -38,6 +38,16 @@ export class StoreOrdersController {
     return this.service.list(query, await this.repScope.visibleRepIds(user));
   }
 
+  @Get('open')
+  @ApiOperation({
+    summary: 'Open orders (RECEIVED / CONFIRMED) per customer — the salesman must deliver them before any other sale to that customer',
+    description: 'Scoped to the salesmen the user may see. Small on purpose: the salesman app keeps it for offline use.',
+  })
+  @ApiOkResponse({ description: '{ items: [{ id, storeOrderNumber, customerId, customerNumber, status }] }' })
+  async open(@CurrentUser() user: AuthenticatedUser) {
+    return { items: await this.service.openOrders(await this.repScope.visibleRepIds(user)) };
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'One store order with its lines and the customer contact' })
   @ApiParam({ name: 'id', format: 'uuid' })

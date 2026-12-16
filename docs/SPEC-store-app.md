@@ -209,3 +209,17 @@ point, or the `0,0` of an unset GPS, is dropped.
   (`customer.latitude/longitude`) is the fallback — for a walk-in or an app
   customer it means nothing.
 - Phones must give a point to place an order; the desktop build (no GPS) sends none.
+
+## 13. Special prices in the app, and "the app order first"
+
+**Special prices.** `GET /integration/store/customers/:customerNumber/prices` (store key) returns a linked
+customer's special prices — `{ taxBasis, items: [{ skuCode, erpSkuId, unitPrice, source }] }`, JOD on the
+organisation's basis: their `customer_prices` rows (per unit SKU) first, then their price list's quantity-1 tier
+valid today (per item = base unit). The store shows these instead of the list price and adds 7Software's
+percentage on top; the order comes back with those prices and VanFlow keeps them unchanged (§4) on the ORDER,
+the SALE and the ERP invoice.
+
+**The app order first.** `GET /store-orders/open` (user JWT, scoped like the list) returns the open orders
+(RECEIVED / CONFIRMED) with `customerId` / `customerNumber`. The salesman app keeps it for offline use and
+refuses a new SALE to a customer who has one: the salesman opens the order and sells it from the cart first
+(that SALE carries the order's voucher as its reference).

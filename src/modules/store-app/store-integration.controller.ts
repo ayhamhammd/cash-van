@@ -6,6 +6,7 @@ import { SettingsService } from '../settings/settings.service';
 import { CancelStoreOrderDto, ClaimStoreCustomerDto, CreateStoreOrderDto, SetStoreSalesmanDto, UpsertAppCustomerDto } from './dto/store-app.dto';
 import { StoreAppService } from './store-app.service';
 import { StoreAppCustomersService } from './store-app-customers.service';
+import { StoreAppPricesService } from './store-app-prices.service';
 import { STORE_KEY_HEADER, StoreIntegrationGuard } from './store-integration.guard';
 
 /**
@@ -23,6 +24,7 @@ export class StoreIntegrationController {
     private readonly service: StoreAppService,
     private readonly settings: SettingsService,
     private readonly appCustomers: StoreAppCustomersService,
+    private readonly prices: StoreAppPricesService,
   ) {}
 
   @Get('ping')
@@ -59,6 +61,13 @@ export class StoreIntegrationController {
   @ApiOperation({ summary: 'An app customer and their salesman' })
   customer(@Param('customerNumber') customerNumber: string) {
     return this.service.customerInfo(customerNumber);
+  }
+
+  @Get('customers/:customerNumber/prices')
+  @ApiOperation({ summary: "The customer's special prices (own prices, then their price list) — the app shows these instead of the list price" })
+  @ApiOkResponse({ description: '{ taxBasis, items: [{ skuCode, erpSkuId, unitPrice, source }] } — unitPrice in JOD on taxBasis' })
+  customerPrices(@Param('customerNumber') customerNumber: string) {
+    return this.prices.forCustomer(customerNumber);
   }
 
   @Put('customers/:customerNumber/salesman')
