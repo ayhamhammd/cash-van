@@ -89,8 +89,10 @@ export class StoreIntegrationController {
   }
 
   @Post('orders/:storeOrderId/cancel')
-  @ApiOperation({ summary: 'The customer cancels an order nobody confirmed yet' })
+  @ApiOperation({
+    summary: 'The customer cancels an order nobody confirmed yet; with force, the store office cancels a confirmed one too',
+  })
   cancel(@Param('storeOrderId') storeOrderId: string, @Body() dto: CancelStoreOrderDto) {
-    return this.service.cancel(storeOrderId, 'customer', dto.reason);
+    return this.service.cancel(storeOrderId, dto.force ? 'store' : 'customer', dto.reason, dto.force === true);
   }
 }

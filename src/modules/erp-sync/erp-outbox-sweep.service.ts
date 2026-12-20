@@ -130,6 +130,7 @@ export class ErpOutboxSweepService {
                               WHEN 'ORDER'  THEN 'SALES_ORDER'
                             END
         WHERE h.is_posted
+          AND h.deleted_at IS NULL -- a confirmed store order cancelled by the store
           AND h.trans_kind IN ('SALE', 'RETURN', 'ORDER')
           AND h.voucher_number NOT LIKE 'ERP-%'
           AND h.created_at < now() - ($1 || ' minutes')::interval

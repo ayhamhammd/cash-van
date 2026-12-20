@@ -186,6 +186,12 @@ export class CancelStoreOrderDto {
   @IsString()
   @MaxLength(500)
   reason?: string;
+
+  /** The store's office cancels: also a confirmed (not delivered) order. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
 }
 
 export class ActivateStoreAppDto {

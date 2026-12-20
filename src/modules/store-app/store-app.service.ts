@@ -452,22 +452,47 @@ export class StoreAppService implements OnModuleInit, OnModuleDestroy {
    * linger in Operations. A confirmed order is a posted voucher with stock
    * reserved on the van; it is cancelled in Operations, not from here.
    */
-  async cancel(storeOrderId: string, by: 'customer' | string, reason?: string | null): Promise<{ status: StoreOrderStatus }> {
+  /**
+   * Cancel a store order. The customer may only cancel one the salesman has not confirmed;
+   * the store's office (`force`) may also cancel a confirmed one — its hold on the van is
+   * released, and `erpSalesOrder` names the ERP sales order to cancel by hand if it was
+   * already sent there. A delivered order is never cancelled.
+   */
+  async cancel(
+    storeOrderId: string,
+    by: 'customer' | string,
+    reason?: string | null,
+    force = false,
+  ): Promise<{ status: StoreOrderStatus; erpSalesOrder?: string | null }> {
     const o = await this.orders.findOne({ where: { storeOrderId } });
     if (!o) throw new NotFoundException({ code: 'ORDER_NOT_FOUND', message: 'Store order not found.' });
     const now = await this.statusOf(o);
     if (now.status === 'CANCELLED') return { status: 'CANCELLED' };
-    if (now.status !== 'RECEIVED') {
+    if (now.status === 'DELIVERED') {
+      throw new ConflictException({
+        code: 'ORDER_ALREADY_DELIVERED',
+        message: 'This order was already delivered and invoiced; it cannot be cancelled.',
+        status: now.status,
+      });
+    }
+    if (now.status !== 'RECEIVED' && !force) {
       throw new ConflictException({
         code: 'ORDER_ALREADY_CONFIRMED',
         message: 'The salesman already confirmed this order; ask him to cancel it.',
         status: now.status,
       });
     }
-    if (o.voucherId) await this.vouchers.remove(o.voucherId);
+    let erpSalesOrder: string | null = null;
+    if (o.voucherId && now.status === 'CONFIRMED') {
+      const { erpSent } = await this.vouchers.cancelPostedOrder(o.voucherId);
+      if (erpSent) erpSalesOrder = o.voucherNumber ?? null;
+    } else if (o.voucherId) {
+      await this.vouchers.remove(o.voucherId);
+    }
     await this.orders.update({ id: o.id }, { cancelledAt: new Date(), cancelledBy: by, cancelReason: reason?.trim() || null });
     this.events.emit('store-order.changed', { id: o.id, repId: o.repId ?? null, status: 'CANCELLED' });
-    return { status: 'CANCELLED' };
+    if (erpSalesOrder) this.logger.warn(`store order ${o.storeOrderNumber} cancelled by the store after the ERP got sales order ${erpSalesOrder}: cancel it in the ERP`);
+    return { status: 'CANCELLED', erpSalesOrder };
   }
 
   // ── Dashboard ─────────────────────────────────────────────────────────────

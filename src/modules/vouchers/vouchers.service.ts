@@ -1466,6 +1466,63 @@ export class VouchersService implements OnModuleInit {
   }
 
   /**
+   * Cancel a confirmed (posted) ORDER that was never delivered — the store's office
+   * cancels a store order after the salesman confirmed it. Releases its hold on the
+   * salesman's van, takes it out of the ERP queue if it has not gone yet, and removes
+   * the voucher. Returns whether the ERP already has it as a sales order: the ERP
+   * has no cancel for those, so someone must cancel it there by hand.
+   */
+  async cancelPostedOrder(id: string): Promise<{ erpSent: boolean }> {
+    return this.dataSource.transaction(async (em) => {
+      const header = await em.getRepository(VoucherHeader).findOne({
+        where: { id },
+        relations: { transactions: true },
+      });
+      if (!header) throw new NotFoundException(`Voucher ${id} not found`);
+      if (header.transKind !== 'ORDER') {
+        throw new BadRequestException('Only ORDER vouchers can be cancelled');
+      }
+      if (!header.isPosted) {
+        throw new BadRequestException('The order is not confirmed: delete it instead');
+      }
+      if (header.isFulfilled) {
+        throw new ConflictException('Order already delivered');
+      }
+
+      const rep = await this.resolveRep(em, header.userCode);
+      if (rep) {
+        for (const line of header.transactions ?? []) {
+          const product = await em
+            .getRepository(ItemCart)
+            .findOne({ where: { itemNumber: line.itemNumber } });
+          if (!product) continue;
+          const qty = Math.round(Number(line.itemQty) || 0);
+          if (qty <= 0) continue;
+          await em.query(
+            `UPDATE van_stock
+                SET reserved    = GREATEST(0, reserved - $4),
+                    snapshot_at = now()
+              WHERE rep_id = $1 AND product_id = $2 AND stock_unit_code = $3`,
+            [rep.id, product.id, line.stockUnitCode ?? '', qty],
+          );
+        }
+      }
+
+      // Not sent yet: drop it from the queue. Sent: it stays, the ERP has it.
+      await em.query(
+        `DELETE FROM erp_outbox WHERE kind = 'SALES_ORDER' AND ref = $1 AND status <> 'posted'`,
+        [header.voucherNumber],
+      );
+      const left: Array<{ n: string }> = await em.query(
+        `SELECT count(*)::text AS n FROM erp_outbox WHERE kind = 'SALES_ORDER' AND ref = $1 AND status = 'posted'`,
+        [header.voucherNumber],
+      );
+      await em.getRepository(VoucherHeader).softDelete(header.id);
+      return { erpSent: Number(left[0]?.n ?? 0) > 0 };
+    });
+  }
+
+  /**
    * Log the customer call behind a voucher.
    *
    * Best-effort by design: a voucher is money and a visit is reporting, so a
