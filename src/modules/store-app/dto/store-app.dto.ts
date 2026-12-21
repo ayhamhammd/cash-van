@@ -396,3 +396,64 @@ export class ListAppCustomersQuery {
   @IsIn(['pending', 'converted', 'all'])
   status?: 'pending' | 'converted' | 'all';
 }
+
+// ── §13: VanFlow's offers in the store app ─────────────────────────────────
+
+/** One store cart line to price with offers. */
+export class StoreOfferCartLineDto {
+  @ApiProperty({ description: 'The store’s key for the line, echoed back' })
+  @IsString()
+  @MaxLength(100)
+  key!: string;
+
+  @ApiPropertyOptional({ description: 'ERP SKU id (the store variant’s erpSkuId)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  erpSkuId?: string | null;
+
+  @ApiProperty({ description: 'ERP SKU code' })
+  @IsString()
+  @MaxLength(100)
+  skuCode!: string;
+
+  @ApiProperty({ description: 'Quantity in the SKU’s own unit' })
+  @IsNumber()
+  @Min(0.001)
+  @Max(1_000_000)
+  quantity!: number;
+
+  @ApiProperty({ description: 'What the customer pays for one unit before VanFlow offers, JOD' })
+  @IsNumber()
+  @Min(0)
+  unitPrice!: number;
+}
+
+/** A store cart, priced with the offers the store switched on. App orders pay cash. */
+export class EvaluateStoreOffersDto {
+  @ApiPropertyOptional({ description: 'The linked VanFlow customer; empty for guests and unlinked accounts' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  customerNumber?: string | null;
+
+  @ApiProperty({ type: [String], description: 'Offer ids switched on in the store' })
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  offerIds!: string[];
+
+  @ApiProperty({ type: [StoreOfferCartLineDto] })
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => StoreOfferCartLineDto)
+  lines!: StoreOfferCartLineDto[];
+
+  @ApiPropertyOptional({ type: [String], description: 'Gift item numbers the customer picked, one entry per piece' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsString({ each: true })
+  chosenGifts?: string[];
+}

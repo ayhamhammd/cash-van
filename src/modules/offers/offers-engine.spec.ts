@@ -99,6 +99,60 @@ describe('OffersEngineService', () => {
     expect(res.appliedOffers).toHaveLength(1);
   });
 
+  describe('store app (onlyOfferIds, store prices, live ids)', () => {
+    const itemOffer: Partial<Offer> = {
+      id: 'item10',
+      type: 'ITEM_QTY_REWARD',
+      trigger: { itemNumbers: ['A'] },
+      reward: { kind: 'ITEM_PERCENT_DISCOUNT', minQty: 2, basePercent: 10, mode: 'STATIC' },
+    };
+
+    it('only considers the offers the store switched on', async () => {
+      const engine = makeEngine([cashStatic5, itemOffer]);
+      const res = await engine.evaluate([{ itemNumber: 'A', qty: 4 }], {
+        paymentMethod: 'CASH',
+        onlyOfferIds: ['item10'],
+      });
+      expect(res.appliedOffers.map((a) => a.offerId)).toEqual(['item10']);
+      expect(res.lines[0].lineDiscountFils).toBe(400); // 4000 × 10%, no 5% cash on top
+    });
+
+    it('an empty switched-on list applies nothing', async () => {
+      const res = await makeEngine([cashStatic5]).evaluate([{ itemNumber: 'A', qty: 4 }], {
+        paymentMethod: 'CASH',
+        onlyOfferIds: [],
+      });
+      expect(res.appliedOffers).toHaveLength(0);
+    });
+
+    it('discounts the store price, not VanFlow’s list price', async () => {
+      const res = await makeEngine([itemOffer]).evaluate([{ itemNumber: 'A', qty: 2 }], {
+        unitPriceFilsByItem: { A: 1100 },
+      });
+      expect(res.lines[0].unitPriceFils).toBe(1100);
+      expect(res.lines[0].lineDiscountFils).toBe(220); // 2200 × 10%
+    });
+
+    it('liveOfferIds: a guest gets offers for everyone only', async () => {
+      const specific: Partial<Offer> = {
+        ...itemOffer,
+        id: 'vip',
+        eligibility: { customerScope: 'SPECIFIC', customerNumbers: ['C1'] },
+      };
+      const guest = await makeEngine([cashStatic5, specific]).liveOfferIds(null);
+      expect(guest).toEqual(['off-0']);
+      const c1 = await makeEngine([cashStatic5, specific], 'EXCLUSIVE', undefined, {
+        customerNumber: 'C1',
+      }).liveOfferIds('C1');
+      expect(c1).toEqual(['off-0', 'vip']);
+    });
+
+    it('liveOfferIds drops an offer whose total limit is used up', async () => {
+      const used: Partial<Offer> = { ...cashStatic5, totalRedemptionLimit: 3, redemptionCount: 3 };
+      expect(await makeEngine([used]).liveOfferIds(null)).toEqual([]);
+    });
+  });
+
   it('a SEGMENT offer with no segments and no segmentIds matches NOBODY, not everybody', async () => {
     const seg: Partial<Offer> = {
       ...cashStatic5,

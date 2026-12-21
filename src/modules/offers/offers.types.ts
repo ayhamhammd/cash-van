@@ -371,6 +371,17 @@ export interface EvaluationContext {
   chosenFreeItems?: string[] | null;
   /** Evaluation instant; defaults to now. */
   at?: Date;
+  /**
+   * Store app only: consider just these offers (the ones the store switched on).
+   * Absent = every active offer, as for the salesmen.
+   */
+  onlyOfferIds?: string[] | null;
+  /**
+   * Store app only: the price of ONE base unit per item, in fils, as the store
+   * sells it (its own prices, special prices and markup included). Percent offers
+   * then discount what the customer pays, not VanFlow's list price.
+   */
+  unitPriceFilsByItem?: Record<string, number> | null;
 }
 
 /** One offer's contribution to a single line — drives the per-line offer label. */

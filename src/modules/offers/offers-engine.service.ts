@@ -87,10 +87,12 @@ export class OffersEngineService {
     const cart = this.toCartMap(lines);
     const itemCount = [...cart.values()].reduce((s, q) => s + q, 0);
 
-    const offers = await this.offersRepo.find({
+    const allOffers = await this.offersRepo.find({
       where: { isActive: true },
       order: { priority: 'DESC', createdAt: 'ASC' },
     });
+    const only = ctx.onlyOfferIds ? new Set(ctx.onlyOfferIds) : null;
+    const offers = only ? allOffers.filter((o) => only.has(o.id)) : allOffers;
 
     const itemMap = await this.loadItems(cart, offers);
     const customer = ctx.customerNumber
@@ -139,9 +141,10 @@ export class OffersEngineService {
     >();
     for (const [itemNumber, qty] of cart) {
       const info = itemMap.get(itemNumber);
+      const storePrice = ctx.unitPriceFilsByItem?.[itemNumber];
       work.set(itemNumber, {
         qty,
-        unitPriceFils: info?.priceFils ?? 0,
+        unitPriceFils: storePrice != null && storePrice >= 0 ? storePrice : (info?.priceFils ?? 0),
         taxPct: info?.taxPct ?? 0,
         discountFils: 0,
         offers: [],
@@ -475,6 +478,48 @@ export class OffersEngineService {
         grandTotalFils,
       },
     };
+  }
+
+  /**
+   * The offers that could apply to this customer right now — schedule, targeting
+   * and limits checked, the cart not (that is evaluate()'s job). No customer
+   * (a store guest, or an app account VanFlow does not know) = only the offers
+   * meant for everyone. The store uses it to badge products.
+   */
+  async liveOfferIds(customerNumber: string | null, at: Date = new Date()): Promise<string[]> {
+    const offers = await this.offersRepo.find({
+      where: { isActive: true },
+      order: { priority: 'DESC', createdAt: 'ASC' },
+    });
+    const ctx: EvaluationContext = { customerNumber, at };
+    const customer = customerNumber
+      ? await this.customersRepo.findOne({ where: { customerNumber } })
+      : null;
+    const isNew =
+      customer && offers.some((o) => o.eligibility?.customerScope === 'NEW_ONLY')
+        ? await this.isNewCustomer(customer.customerNumber)
+        : false;
+    const segmentIds =
+      customer && offers.some((o) => (o.eligibility?.segmentIds?.length ?? 0) > 0)
+        ? new Set(
+            (
+              await this.segmentMembersRepo.find({
+                where: { customerId: customer.id },
+                select: { segmentId: true },
+              })
+            ).map((m) => m.segmentId),
+          )
+        : new Set<string>();
+    const perCustomer = await this.loadPerCustomerCounts(offers, ctx);
+    return offers
+      .filter(
+        (o) =>
+          this.isWithinSchedule(o, at) &&
+          this.isEligible(o.eligibility, customer, ctx, isNew, segmentIds) &&
+          (o.totalRedemptionLimit == null || o.redemptionCount < o.totalRedemptionLimit) &&
+          (o.perCustomerLimit == null || (perCustomer.get(o.id) ?? 0) < o.perCustomerLimit),
+      )
+      .map((o) => o.id);
   }
 
   /** Free-gift count: one per `itemsPerGift` bought, capped at `maxFreeQty`. */

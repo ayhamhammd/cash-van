@@ -70,6 +70,11 @@ export class StoreClient {
     return this.call('POST', `/integration/vanflow/orders/${encodeURIComponent(storeOrderId)}/lines`, body);
   }
 
+  /** VanFlow's offers changed: the store re-reads GET integration/store/offers at once. */
+  offersChanged(): Promise<{ ok: boolean }> {
+    return this.call<{ ok: boolean }>('POST', '/integration/vanflow/offers/changed', {});
+  }
+
   private async call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     const cfg = await this.settings.getStoreConfig();
     if (!cfg.baseUrl || !cfg.key) {

@@ -3,7 +3,15 @@ import { ApiHeader, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger
 
 import { Public } from '../../common/decorators/public.decorator';
 import { SettingsService } from '../settings/settings.service';
-import { CancelStoreOrderDto, ClaimStoreCustomerDto, CreateStoreOrderDto, SetStoreSalesmanDto, UpsertAppCustomerDto } from './dto/store-app.dto';
+import {
+  CancelStoreOrderDto,
+  ClaimStoreCustomerDto,
+  CreateStoreOrderDto,
+  EvaluateStoreOffersDto,
+  SetStoreSalesmanDto,
+  UpsertAppCustomerDto,
+} from './dto/store-app.dto';
+import { StoreAppOffersService } from './store-app-offers.service';
 import { StoreAppService } from './store-app.service';
 import { StoreAppCustomersService } from './store-app-customers.service';
 import { StoreAppPricesService } from './store-app-prices.service';
@@ -25,6 +33,7 @@ export class StoreIntegrationController {
     private readonly settings: SettingsService,
     private readonly appCustomers: StoreAppCustomersService,
     private readonly prices: StoreAppPricesService,
+    private readonly offers: StoreAppOffersService,
   ) {}
 
   @Get('ping')
@@ -94,5 +103,28 @@ export class StoreIntegrationController {
   })
   cancel(@Param('storeOrderId') storeOrderId: string, @Body() dto: CancelStoreOrderDto) {
     return this.service.cancel(storeOrderId, dto.force ? 'store' : 'customer', dto.reason, dto.force === true);
+  }
+
+  // ── §13: VanFlow's offers in the store app ─────────────────────────────────
+
+  @Get('offers')
+  @ApiOperation({ summary: "VanFlow's offers, with an Arabic one-line summary each — the store lists them and switches each on for the app" })
+  @ApiOkResponse({ description: '{ items: StoreOffer[], serverTime }' })
+  listOffers() {
+    return this.offers.list();
+  }
+
+  @Get('offers/live')
+  @ApiOperation({ summary: 'Offers that could apply now: ?customerNumber= (empty = a guest, offers for everyone only)' })
+  @ApiOkResponse({ description: '{ offerIds: string[] }' })
+  liveOffers(@Query('customerNumber') customerNumber?: string) {
+    return this.offers.liveFor(customerNumber?.trim() || null);
+  }
+
+  @Post('offers/evaluate')
+  @ApiOperation({ summary: 'Price a store cart with the offers the store switched on (cash payment)' })
+  @ApiOkResponse({ description: '{ lines: [{ key, discount, offers }], gifts: [{ offerId, qty, choices, chosen }], applied, totalDiscount } — JOD' })
+  evaluateOffers(@Body() dto: EvaluateStoreOffersDto) {
+    return this.offers.evaluate(dto);
   }
 }
