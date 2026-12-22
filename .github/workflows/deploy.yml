@@ -85,8 +85,15 @@ jobs:
     environment: ${{ needs.resolve.outputs.env_name }}
     steps:
       - name: Deploy
+        env:
+          # Log in on every deploy with the same token the build job pushes
+          # with, instead of relying on a login stored on the server. The stored
+          # one was gone, and every deploy since 2026-12-14 failed on the pull
+          # with "unauthorized" (the dashboard workflow already does this).
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
             set -euo pipefail
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u OmarThaerQ --password-stdin
             cd /opt/7software/${{ needs.resolve.outputs.env_name }}/vanflow
             docker compose pull app
             # `up -d` with no service, not `up -d app`: the stack also contains
