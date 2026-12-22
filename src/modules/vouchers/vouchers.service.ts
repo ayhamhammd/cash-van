@@ -360,6 +360,8 @@ export class VouchersService implements OnModuleInit {
       }
     }
     await this.requireCustomerForErp(dto);
+    // An order converted to a sale in the office belongs to the order's rep.
+    await this.ownConvertedOrderSale(dto);
     // F10 gate: salesmen need explicit permission for returns, discounts and
     // price overrides — otherwise the client must file an approval request
     // (the approving manager re-runs create() under their own role). Runs BEFORE
@@ -542,6 +544,28 @@ export class VouchersService implements OnModuleInit {
     );
     if (!rows.length) return false;
     return rows[0]!.mode !== 'vanflow' && rows[0]!.mode !== 'both';
+  }
+
+  /**
+   * BE-3: a SALE the office converts from an ORDER is the order's rep's sale.
+   *
+   * The dashboard sends the signed-in user's own code, so a converted pre-order
+   * was filed under the admin: it never showed in the rep's invoice report or
+   * counted toward the rep's sales and targets. The rep took the order; the sale
+   * is theirs. Only for an office caller (admin/manager) — a salesman's own sale
+   * keeps the salesman, and a store-app order delivered by another rep stays with
+   * whoever delivered it. There is no "created by" column to keep the admin in;
+   * the request log still names who did it.
+   */
+  private async ownConvertedOrderSale(dto: CreateVoucherDto): Promise<void> {
+    if (dto.transKind !== 'SALE' || !dto.referenceVoucherNumber) return;
+    const role = this.userCtx.get()?.role;
+    if (role !== 'admin' && role !== 'manager') return;
+    const order = await this.dataSource.getRepository(VoucherHeader).findOne({
+      where: { voucherNumber: dto.referenceVoucherNumber, transKind: 'ORDER' },
+      select: { id: true, userCode: true },
+    });
+    if (order?.userCode && order.userCode !== dto.userCode) dto.userCode = order.userCode;
   }
 
   private async applyOffers(
