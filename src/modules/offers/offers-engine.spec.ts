@@ -1146,4 +1146,35 @@ describe('OffersEngineService', () => {
     });
     expect(res.lines[0].lineDiscountFils).toBe(10000); // 200 × 50
   });
+
+  describe('offers for named salesmen (BE-5)', () => {
+    const repOffer: Partial<Offer> = {
+      ...cashStatic5,
+      eligibility: { customerScope: 'ALL', repIds: ['rep-31fb'] },
+    };
+    const customer = { customerNumber: 'C-1', repId: 'rep-other' } as unknown as {
+      customerNumber: string;
+    };
+
+    it('applies for the selling rep even when the shop is another rep\'s', async () => {
+      const engine = makeEngine([repOffer], 'EXCLUSIVE', items, customer);
+      const res = await engine.evaluate([{ itemNumber: 'A', qty: 1 }], {
+        customerNumber: 'C-1',
+        repId: 'rep-31fb',
+        paymentMethod: 'CASH',
+      });
+      expect(res.appliedOffers).toHaveLength(1);
+    });
+
+    it('does not apply for another rep', async () => {
+      const engine = makeEngine([repOffer], 'EXCLUSIVE', items, customer);
+      const res = await engine.evaluate([{ itemNumber: 'A', qty: 1 }], {
+        customerNumber: 'C-1',
+        repId: 'rep-x',
+        paymentMethod: 'CASH',
+      });
+      expect(res.appliedOffers).toHaveLength(0);
+    });
+  });
 });
+

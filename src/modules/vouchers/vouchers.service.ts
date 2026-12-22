@@ -554,8 +554,16 @@ export class VouchersService implements OnModuleInit {
         itemNumber: l.itemNumber,
         qty: Number(l.itemQty) || 0,
       }));
+      // The SELLING rep's record id (reps.id) — what an offer's "المندوبون" list
+      // holds. Left out, the engine fell back to the customer's own rep, so a
+      // shop served by more than one salesman got the other salesman's offers
+      // and not the seller's, and never matched what the phone showed.
+      const rep = dto.userCode
+        ? await this.resolveRep(this.dataSource.manager, dto.userCode)
+        : null;
       const result = await this.offersEngine.evaluate(cart, {
         customerNumber: dto.customerNumber ?? null,
+        repId: rep?.id ?? null,
         // The sale's payment type gates every offer (offer.trigger.paymentTypes):
         // any credit line makes it CREDIT, else any card line CARD (Visa), else
         // CASH — same rule as the phone's LocalOfferEvaluator.
