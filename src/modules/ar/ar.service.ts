@@ -6,6 +6,7 @@ import { ErpHttpClient } from '../erp-sync/erp-http.client';
 import { ErpIdMap } from '../erp-sync/entities/erp-id-map.entity';
 import { Customer } from '../customers/entities/customer.entity';
 import { Rep } from '../reps/entities/rep.entity';
+import { normalizeAgingRow } from './aging-normalize';
 
 export type AgingBasis = 'due' | 'invoice';
 
@@ -24,6 +25,12 @@ export interface OrgAgingRow {
   totalOpen: number;
   overdue: number;
   buckets: AgingBuckets;
+  /**
+   * Set by this service (not the ERP): what a customer holds in credit when it
+   * owes nothing. Such a row has zero buckets and zero totalOpen. See
+   * aging-normalize.ts.
+   */
+  creditBalance?: number;
 }
 
 export interface OrgAgingResponse {
@@ -87,8 +94,11 @@ export class ArService {
       return { data: [], pagination: { page: q.page, pageSize: q.pageSize, total: 0 }, stale: true };
     }
 
+    // Make each row add up (Σ buckets = totalOpen, credits FIFO against the
+    // oldest debt, net-credit customers as creditBalance) before anything reads it.
+    const rows = (body.data ?? []).map((r) => ({ ...r, ...normalizeAgingRow(r) }));
+
     // Enrich with the local rep assignment (name) by customerNumber = ERP code.
-    const rows = body.data ?? [];
     const codes = rows.map((r) => r.customerCode).filter((c): c is string => !!c);
     const repByCustomer = new Map<string, { repId: string | null; repName: string | null }>();
     if (codes.length) {
@@ -266,7 +276,9 @@ export class ArService {
       const aging = await this.erp.getJson<OrgAgingResponse>('ar/aging', {
         basis: 'due', page: 1, pageSize: 200,
       });
-      const overdueRows = (aging.data ?? []).filter((r) => (r.overdue ?? 0) > 0);
+      const overdueRows = (aging.data ?? [])
+        .map((r) => ({ ...r, ...normalizeAgingRow(r) }))
+        .filter((r) => r.overdue > 0);
       const attached = await this.attachLocal(overdueRows.map((r) => ({
         customerCode: r.customerCode, customerName: r.customerName,
         balance: r.totalOpen, overdue: r.overdue,
