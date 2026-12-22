@@ -675,6 +675,12 @@ export class StockRequestsService {
    * ERP flags as main (`is_main`, re-mirrored every sync), else the lowest-numbered
    * depot. Null only when no depot exists at all.
    */
+  /** The main store alone, for screens that only need to name it. */
+  async mainStore(): Promise<{ storeNumber: string | null; storeName: string | null }> {
+    const main = await this.resolveMainStore();
+    return { storeNumber: main?.number ?? null, storeName: main?.name ?? null };
+  }
+
   private async resolveMainStore(): Promise<{ number: string; name: string | null } | null> {
     const cfg = await this.settings.findOne({ where: { id: 1 } });
     if (cfg?.mainStoreNumber) {

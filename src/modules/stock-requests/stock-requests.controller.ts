@@ -78,6 +78,19 @@ export class StockRequestsController {
     return this.service.listMine(userId);
   }
 
+  @Get('main-store')
+  @ApiOperation({
+    summary: 'The main store',
+    description:
+      'Which depot van loads and ORDERS are drawn from (settings, else the ERP main, else the ' +
+      'lowest-numbered depot) — without the stock. The dashboard defaults an order converted to ' +
+      'a sale to it.',
+  })
+  @ApiOkResponse({ description: '{ storeNumber, storeName } (both null when no depot exists)' })
+  mainStore() {
+    return this.service.mainStore();
+  }
+
   @Get('main-store-stock')
   @ApiOperation({
     summary: 'Main-store availability',
