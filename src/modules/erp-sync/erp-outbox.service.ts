@@ -1417,6 +1417,10 @@ export class ErpOutboxService {
   ): Promise<{ path: string; body: Record<string, unknown> } | null> {
     const col = await this.collections.findOne({ where: { id: collectionId } });
     if (!col) return null;
+    // A bounced cheque brought no money: the receipt must never reach the ERP.
+    if (col.status === 'bounced') {
+      throw new TerminalPayloadError('Cheque bounced before it reached the ERP — not sent.');
+    }
     const customer = await this.customers.findOne({ where: { id: col.customerId } });
     if (!customer?.customerNumber) return null; // can't receipt without a customer code
     // Resolve to the ERP identity: ERP-origin customers carry a derived

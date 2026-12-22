@@ -119,7 +119,13 @@ export class ChequesController {
 
   @Post(':id/mark-bounced')
   @Roles('admin', 'manager')
-  @ApiOperation({ summary: 'Mark cheque bounced', description: 'Mark a cheque as bounced. Admin/manager only.' })
+  @ApiOperation({
+    summary: 'Mark cheque bounced',
+    description:
+      'The bank returned the cheque: bounces it and (once all its cheques have) its receipt, puts the ' +
+      'amount back on the customer\'s debt, stops a receipt the ERP has not taken yet, and tells the rep. ' +
+      'Idempotent. `bounce.erp = posted` means the paper must also be bounced in the ERP. Admin/manager only.',
+  })
   @ApiParam({ name: 'id', format: 'uuid', description: 'Cheque id' })
   @ApiCreatedResponse({ description: 'Cheque marked bounced' })
   markBounced(@Param('id', ParseUUIDPipe) id: string) {

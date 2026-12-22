@@ -34,6 +34,7 @@ function makeSvc(
       ...outbox,
     } as never,
     { post: erpPost } as never,
+    { notifyUser: jest.fn() } as never,
   );
   return { svc, cheques, erpPost };
 }
