@@ -15,6 +15,10 @@ export interface CustomerPriceRow {
   productName: string | null;
   barcode: string | null;
   unitPrice: number; // fils
+  /** The pack (item_units.id) this price is for; null = the base unit. */
+  itemUnitId: string | null;
+  /** Base pieces in that pack (item_units.qty); 1 for the base unit. */
+  unitQty: number;
   priceSource: string | null;
   origin: string; // 'erp' (mirrored) | 'local' (dashboard-authored)
   allowManualPriceEdit: boolean;
@@ -75,6 +79,8 @@ export class CustomerPricesService {
              COALESCE(ic.name_ar, ic.item_name) AS "productName",
              cp.barcode                         AS "barcode",
              cp.unit_price                      AS "unitPrice",
+             cp.item_unit_id                    AS "itemUnitId",
+             iu.qty                             AS "unitQty",
              cp.price_source                    AS "priceSource",
              cp.origin                          AS "origin",
              c.allow_manual_price_edit          AS "allowManualPriceEdit",
@@ -82,6 +88,7 @@ export class CustomerPricesService {
       FROM customer_prices cp
       JOIN customers c ON c.id = cp.customer_id
       LEFT JOIN item_cart ic ON ic.id = cp.item_id
+      LEFT JOIN item_units iu ON iu.id = cp.item_unit_id
       WHERE ${where}
       ORDER BY c.customer_number, COALESCE(ic.name_ar, ic.item_name)
       LIMIT $${limIdx} OFFSET $${offIdx}
@@ -99,6 +106,9 @@ export class CustomerPricesService {
         productName: (r.productName as string) ?? null,
         barcode: (r.barcode as string) ?? null,
         unitPrice: Number(r.unitPrice ?? 0),
+        itemUnitId: (r.itemUnitId as string) ?? null,
+        // The phone prices every pack from one base price, so it needs the size.
+        unitQty: r.itemUnitId ? Math.max(Number(r.unitQty ?? 1) || 1, 1) : 1,
         priceSource: (r.priceSource as string) ?? null,
         origin: (r.origin as string) ?? 'erp',
         allowManualPriceEdit: (r.allowManualPriceEdit as boolean) ?? true,
