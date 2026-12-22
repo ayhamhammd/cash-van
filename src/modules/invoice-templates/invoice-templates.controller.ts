@@ -31,6 +31,7 @@ import {
   UpdateInvoiceTemplateDto,
 } from './dto/invoice-template.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RolesGuard } from '../../common/guards/roles.guard';
 
 /**
@@ -55,11 +56,14 @@ export class InvoiceTemplatesController {
   @Get('resolve')
   @ApiOperation({
     summary: 'Resolve the template to print with',
-    description: 'Branch template → global default → built-in layout (id null).',
+    description:
+      'Branch template → global default → built-in layout (id null). With no branchId, the ' +
+      "caller's own van (a salesman's) is the branch.",
   })
   @ApiOkResponse({ description: 'The template to render' })
-  resolve(@Query() q: ResolveInvoiceTemplateQueryDto) {
-    return this.templates.resolve(q.documentType, q.branchId, q.paperSize);
+  resolve(@Query() q: ResolveInvoiceTemplateQueryDto, @CurrentUser('sub') userId?: string) {
+    // No branch asked for: a salesman gets the template pinned to their van.
+    return this.templates.resolve(q.documentType, q.branchId, q.paperSize, userId);
   }
 
   @Get('builtin')

@@ -156,11 +156,19 @@ export class InvoiceTemplatesService implements OnModuleInit {
    *   2. global default (branchId null, isDefault true)
    *   3. built-in layout
    */
+  /**
+   * @param userId the caller. When no branch is asked for, a salesman's own van
+   *   is used — a template the office pinned to that van («تصميم الفواتير», per
+   *   branch/van) is what the van prints. The app never sent a branch, so every
+   *   rep printed the global template (APP-4).
+   */
   async resolve(
     documentType: DocumentType,
     branchId?: string,
     paperSize?: PaperSize,
+    userId?: string,
   ): Promise<InvoiceTemplate | BuiltinTemplate> {
+    if (!branchId && userId) branchId = await this.vanOf(userId);
     // The salesman app asks for a paper: its roll and its A4 sheet are two templates.
     const paper = paperSize && isVanType(documentType) ? { paperSize } : {};
     if (branchId) {
@@ -172,6 +180,20 @@ export class InvoiceTemplatesService implements OnModuleInit {
     });
     if (def) return def;
     return toBuiltin(documentType, paperSize);
+  }
+
+  /** The warehouse id of a salesman's van (reps.van_id), or undefined. Never fails a print. */
+  private async vanOf(userId: string): Promise<string | undefined> {
+    try {
+      const rows: Array<{ van_id: string | null }> = await this.templates.manager.query(
+        `SELECT van_id FROM reps WHERE user_id = $1 AND van_id IS NOT NULL LIMIT 1`,
+        [userId],
+      );
+      return rows[0]?.van_id ?? undefined;
+    } catch (err) {
+      this.log.warn(`van lookup for template failed: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   /**
