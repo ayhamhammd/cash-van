@@ -127,6 +127,7 @@ import {
   outboxKindForVoucher,
 } from '../erp-sync/outbox-enqueue';
 import { mayGoNegative } from '../warehouses/negative-stock';
+import { returnLineStore } from './return-source';
 
 
 /** Permission keys gating sensitive salesman actions (F10). */
@@ -880,7 +881,12 @@ export class VouchersService implements OnModuleInit {
             );
           }
           line.storeNumber =
-            saleStoreByItem.get(line.itemNumber) ?? line.storeNumber;
+            returnLineStore({
+              saleStore: saleStoreByItem.get(line.itemNumber),
+              lineStore: line.storeNumber,
+              saleUserCode: sale.userCode,
+              returnUserCode: dto.userCode,
+            }) ?? line.storeNumber;
         }
       }
 

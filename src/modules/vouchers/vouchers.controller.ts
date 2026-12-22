@@ -32,6 +32,7 @@ import { CreateChequeDto } from './dto/create-cheque.dto';
 import { CreateTransactionKindDto } from './dto/create-transaction-kind.dto';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { RepScopeService } from '../users/rep-scope.service';
+import { isReturnSourceLookup } from './return-source';
 import {
   CurrentUser,
   type AuthenticatedUser,
@@ -119,7 +120,13 @@ export class VouchersController {
     @Query() query: ListVouchersQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.vouchersService.list(query, await this.repScope.visibleRepIds(user));
+    // The return picker's lookup of one customer's sales spans every rep: a
+    // salesman may take back goods another van sold (see return-source.ts).
+    // Salesmen only — a supervisor's assigned scope still holds everywhere.
+    const scope = user.repId && isReturnSourceLookup(query)
+      ? null
+      : await this.repScope.visibleRepIds(user);
+    return this.vouchersService.list(query, scope);
   }
 
   @Get(':id')
