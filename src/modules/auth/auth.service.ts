@@ -264,6 +264,9 @@ export class AuthService {
       // A requirement, not a capability: the app reads it to decide whether to
       // refuse a sign-in and every document while location is denied.
       requireLocation: user.requireLocation,
+      // Also a requirement: the app refuses to print a sale or return until its
+      // JoFotara QR is back, rather than handing over a copy without one.
+      requireTaxQrToPrint: user.requireTaxQrToPrint ?? false,
       canFindCustomers: user.canFindCustomers,
       routesOnly: user.routesOnly,
       canEditCustomerCredit: user.canEditCustomerCredit,

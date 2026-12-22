@@ -118,9 +118,16 @@ describe('the QR on the intake reply', () => {
     });
   });
 
+  it('is fetched for a posted return too — the ERP files it as a credit note', async () => {
+    const { svc, awaitQr } = makeSvc({ qr: { qrCode: 'QR-RET', status: 'SUBMITTED' } });
+    const out = await svc.withJofotaraQr(posted(), 'RETURN');
+    expect(out.jofotaraQrCode).toBe('QR-RET');
+    expect(awaitQr).toHaveBeenCalledTimes(1);
+  });
+
   it('is not requested for a document that never gets one', async () => {
     const { svc, awaitQr } = makeSvc();
-    for (const kind of ['RETURN', 'ORDER', 'CONTAINER_IN', undefined]) {
+    for (const kind of ['ORDER', 'CONTAINER_IN', undefined]) {
       expect((await svc.withJofotaraQr(posted(), kind)).jofotaraQrCode).toBeUndefined();
     }
     expect(awaitQr).not.toHaveBeenCalled();
@@ -212,14 +219,29 @@ describe('asking again for a sale’s QR', () => {
     const { svc, awaitQr } = makeSvc({
       snapshot: {
         userCode: '101',
-        transKind: 'RETURN',
+        transKind: 'ORDER',
         jofotaraQrCode: null,
         jofotaraStatus: null,
       },
     });
-    const out = await svc.jofotaraQrFor('RET-1', rep);
+    const out = await svc.jofotaraQrFor('ORD-1', rep);
     expect(awaitQr).not.toHaveBeenCalled();
     expect(out.jofotaraQrCode).toBeNull();
+  });
+
+  it('waits on a return’s QR, which the push reply carries', async () => {
+    const { svc, awaitQr } = makeSvc({
+      snapshot: {
+        userCode: '101',
+        transKind: 'RETURN',
+        jofotaraQrCode: null,
+        jofotaraStatus: null,
+      },
+      qr: { qrCode: 'QR-RET', status: 'SUBMITTED' },
+    });
+    const out = await svc.jofotaraQrFor('RET-1', rep);
+    expect(awaitQr).toHaveBeenCalledTimes(1);
+    expect(out.jofotaraQrCode).toBe('QR-RET');
   });
 
   it('does not ask while auto-submit is off', async () => {

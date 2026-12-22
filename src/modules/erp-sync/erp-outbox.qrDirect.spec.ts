@@ -182,3 +182,66 @@ describe('the direct JoFotara QR request', () => {
     expect(asked).toEqual([]);
   });
 });
+
+describe('the direct QR request for a RETURN', () => {
+  // A return's QR arrives only in the ERP's reply to the push (the ERP has no
+  // endpoint to ask about a credit note), so the wait re-reads the voucher and
+  // never asks `sales-invoices` about a return number.
+  function makeReturnSvc(reads: Array<{ jofotaraQrCode?: string | null; jofotaraStatus?: string | null }>) {
+    const asked: string[] = [];
+    let n = 0;
+    const args: unknown[] = new Array(17).fill(null);
+    args[0] = {
+      list: async (_p: string, params: { number: string }) => {
+        asked.push(params.number);
+        return { data: [] };
+      },
+    };
+    args[1] = { getErpConfig: async () => ({ enabled: true, baseUrl: 'http://erp', apiKey: 'k' }) };
+    args[4] = { findOne: async () => ({ erpCode: 'SI-1' }) };
+    args[5] = {
+      findOne: async () => {
+        const r = reads[Math.min(n, reads.length - 1)];
+        n++;
+        return { transKind: 'RETURN', ...r };
+      },
+      update: async () => undefined,
+    };
+    const svc = new (ErpOutboxService as unknown as new (...a: unknown[]) => unknown)(
+      ...args,
+    ) as Record<string, unknown>;
+    svc.logger = { warn: jest.fn(), log: jest.fn(), debug: jest.fn() };
+    svc.pushPostedVoucher = jest.fn(async () => undefined);
+    return { svc: svc as unknown as Svc, asked, reads: () => n };
+  }
+
+  it('returns the QR the push reply left on the voucher', async () => {
+    const { svc, asked } = makeReturnSvc([{ jofotaraQrCode: 'QR-RET', jofotaraStatus: 'SUBMITTED' }]);
+    await expect(svc.awaitJofotaraQr('RET-1', 4000)).resolves.toEqual({
+      qrCode: 'QR-RET',
+      status: 'SUBMITTED',
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it('picks up a QR that lands while it waits, without asking the ERP', async () => {
+    const { svc, asked } = makeReturnSvc([
+      { jofotaraQrCode: null, jofotaraStatus: null },
+      { jofotaraQrCode: 'QR-LATE', jofotaraStatus: 'SUBMITTED' },
+    ]);
+    await expect(svc.awaitJofotaraQr('RET-2', 4000)).resolves.toEqual({
+      qrCode: 'QR-LATE',
+      status: 'SUBMITTED',
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it('gives up at the deadline with no QR', async () => {
+    const { svc, asked } = makeReturnSvc([{ jofotaraQrCode: null, jofotaraStatus: 'ERROR' }]);
+    await expect(svc.awaitJofotaraQr('RET-3', 50)).resolves.toEqual({
+      qrCode: null,
+      status: 'ERROR',
+    });
+    expect(asked).toEqual([]);
+  });
+});

@@ -107,3 +107,47 @@ describe('the QR in the ERP’s reply', () => {
     expect(warn).toHaveBeenCalled();
   });
 });
+
+describe('the ERP’s own filing block, `jofotara: { qrCode, status }`', () => {
+  // What the ERP's POST sales-invoices and POST sales-returns actually answer
+  // with (joFotaraFilingForApi). For a return it is the only place its QR ever
+  // appears: the ERP has no endpoint to ask about a credit note afterwards.
+  it('is read from inside the data envelope', async () => {
+    const { svc, queries } = makeSvc();
+    await svc.captureJofotaraFromReply('RET-1', {
+      success: true,
+      data: {
+        returnId: 'cn-1',
+        returnNumber: 'CN-0001',
+        jofotara: { status: 'SUBMITTED', qrCode: 'QR-RET-1', uuid: 'u', error: null },
+      },
+    });
+    expect(queries).toHaveLength(1);
+    expect(queries[0].params).toEqual(['RET-1', 'QR-RET-1', 'SUBMITTED']);
+  });
+
+  it('is read when the block sits at the top level', async () => {
+    const { svc, queries } = makeSvc();
+    await svc.captureJofotaraFromReply('RET-2', {
+      jofotara: { status: 'SUBMITTED', qrCode: 'QR-RET-2' },
+    });
+    expect(queries[0].params).toEqual(['RET-2', 'QR-RET-2', 'SUBMITTED']);
+  });
+
+  it('keeps a filing that failed as a status with no QR', async () => {
+    const { svc, queries } = makeSvc();
+    await svc.captureJofotaraFromReply('RET-3', {
+      data: { jofotara: { status: 'ERROR', qrCode: null, error: 'timeout' } },
+    });
+    expect(queries[0].params).toEqual(['RET-3', null, 'ERROR']);
+  });
+
+  it('prefers the flat fields when a reply carries both', async () => {
+    const { svc } = makeSvc();
+    expect(
+      svc.extractJofotara({
+        data: { jofotaraQrCode: 'FLAT', jofotara: { qrCode: 'NESTED' } },
+      }).qrCode,
+    ).toBe('FLAT');
+  });
+});

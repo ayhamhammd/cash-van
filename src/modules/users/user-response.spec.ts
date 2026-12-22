@@ -61,6 +61,7 @@ describe('UserResponseDto carries every flag the user row stores', () => {
     expect(cols.length).toBeGreaterThan(10);
     expect(cols).toContain('canCreateSale');
     expect(cols).toContain('requireLocation');
+    expect(cols).toContain('requireTaxQrToPrint');
   });
 
   it('returns every boolean column the entity declares', () => {

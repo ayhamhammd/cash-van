@@ -41,6 +41,8 @@ export class UserResponseDto {
    * this one takes something away, which is why it is not named canX.
    */
   @ApiProperty() requireLocation!: boolean;
+  /** No sale or return is printed until its JoFotara QR is back. Also a REQUIREMENT. */
+  @ApiProperty() requireTaxQrToPrint!: boolean;
   @ApiProperty() canFindCustomers!: boolean;
   @ApiProperty() routesOnly!: boolean;
   @ApiProperty() canEditCustomerCredit!: boolean;
@@ -89,6 +91,7 @@ export class UserResponseDto {
       canApproveStockRequest: u.canApproveStockRequest,
       canCollectOnSale: u.canCollectOnSale,
       requireLocation: u.requireLocation,
+      requireTaxQrToPrint: u.requireTaxQrToPrint ?? false,
       canFindCustomers: u.canFindCustomers,
       routesOnly: u.routesOnly,
       canEditCustomerCredit: u.canEditCustomerCredit,

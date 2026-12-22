@@ -75,6 +75,11 @@ export type IntakeVerdict = 'accepted' | 'posted' | 'rejected';
 const NO_STORE = 'NA';
 const MOVES_VAN_STOCK = new Set(['SALE', 'RETURN']);
 /**
+ * Documents the ERP files with JoFotara, and so the ones a receipt may wait on a
+ * QR for: a sale (invoice) and a return (credit note).
+ */
+const HAS_TAX_QR = new Set(['SALE', 'RETURN']);
+/**
  * How long the intake may hold a sale's reply waiting for its JoFotara QR.
  *
  * Deliberately UNDER the few seconds the van app itself waits before printing,
@@ -227,8 +232,9 @@ export class SyncService {
     if (!snap) throw new NotFoundException(`Voucher ${voucherNumber} not found`);
     await this.resolveActingRep(snap.userCode, null, actor);
 
-    // Already here, or never coming: either way, no ERP call.
-    if (snap.jofotaraQrCode || snap.transKind !== 'SALE') {
+    // Already here, or never coming: either way, no ERP call. A RETURN gets its
+    // QR from the ERP's reply to the push (awaitJofotaraQr takes that path).
+    if (snap.jofotaraQrCode || !HAS_TAX_QR.has(snap.transKind ?? '')) {
       return {
         voucherNumber,
         jofotaraQrCode: snap.jofotaraQrCode,
@@ -247,7 +253,7 @@ export class SyncService {
     result: IntakeResult,
     transKind?: string,
   ): Promise<IntakeResult> {
-    if (result.status !== 'posted' || transKind !== 'SALE') return result;
+    if (result.status !== 'posted' || !HAS_TAX_QR.has(transKind ?? '')) return result;
     if (QR_WAIT_MS <= 0 || !result.voucherNumber) return result;
     try {
       if ((await this.settings.jofotaraAutoSubmit()) === false) return result;

@@ -215,6 +215,20 @@ export class User extends BaseEntity {
   requireLocation!: boolean;
 
   /**
+   * Must a sale or return carry its JoFotara QR before this salesman prints it?
+   *
+   * When set, the app refuses to print (thermal, A4 or PDF) a sale invoice or a
+   * return until the tax QR has come back from the ERP, and waits for it instead
+   * of printing a copy without one. A REQUIREMENT, like requireLocation, so it is
+   * not named canX: granting it takes something away.
+   *
+   * Off by default: switched on for everyone at once it would stop every rep
+   * whose ERP files late, or not at all, from handing over any receipt.
+   */
+  @Column({ name: 'require_tax_qr_to_print', type: 'boolean', default: false })
+  requireTaxQrToPrint!: boolean;
+
+  /**
    * Reveals the "find customers" screen on the salesman app — GPS prospecting
    * around the rep's own position.
    *

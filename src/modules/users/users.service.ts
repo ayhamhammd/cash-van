@@ -65,6 +65,7 @@ export class UsersService {
       canApproveStockRequest: dto.canApproveStockRequest ?? false,
       canCollectOnSale: dto.canCollectOnSale ?? false,
       requireLocation: dto.requireLocation ?? false,
+      requireTaxQrToPrint: dto.requireTaxQrToPrint ?? false,
       canFindCustomers: dto.canFindCustomers ?? false,
       routesOnly: dto.routesOnly ?? false,
       canEditCustomerCredit: dto.canEditCustomerCredit ?? false,

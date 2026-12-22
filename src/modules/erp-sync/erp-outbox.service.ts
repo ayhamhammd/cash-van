@@ -776,6 +776,13 @@ export class ErpOutboxService {
    * past the deadline the right thing is to let the receipt print without one
    * and leave the poll to fill it in. The sale is already saved either way —
    * nothing here can affect whether it exists.
+   *
+   * A RETURN takes steps 1 and 2 only. The ERP files its credit note while
+   * answering the push and puts the QR in that reply (captureJofotaraFromReply
+   * stores it); it has no endpoint to ask about a credit note afterwards, so
+   * there is no step 3 to take. What is left is to re-read the voucher until the
+   * deadline, for the case where the event listener's push was already in
+   * flight and its reply lands while this waits.
    */
   async awaitJofotaraQr(
     voucherNumber: string,
@@ -785,12 +792,24 @@ export class ErpOutboxService {
     const stored = async () => {
       const row = await this.headers.findOne({
         where: { voucherNumber },
-        select: { voucherNumber: true, jofotaraQrCode: true, jofotaraStatus: true },
+        select: {
+          voucherNumber: true,
+          transKind: true,
+          jofotaraQrCode: true,
+          jofotaraStatus: true,
+        },
       });
       return {
+        transKind: row?.transKind ?? null,
         qrCode: row?.jofotaraQrCode ?? null,
         status: row?.jofotaraStatus ?? null,
       };
+    };
+    const pause = async (): Promise<boolean> => {
+      const left = until - Date.now();
+      if (left <= 0) return false;
+      await new Promise((r) => setTimeout(r, Math.min(QR_DIRECT_RETRY_MS, left)));
+      return true;
     };
 
     try {
@@ -798,8 +817,18 @@ export class ErpOutboxService {
       // makes the order deterministic for the request that is waiting on it.
       await this.pushPostedVoucher({ voucherNumber });
 
-      let have = await stored();
+      const first = await stored();
+      let have = { qrCode: first.qrCode, status: first.status };
       if (have.qrCode) return have;
+
+      if (first.transKind === 'RETURN') {
+        while (await pause()) {
+          const again = await stored();
+          have = { qrCode: again.qrCode, status: again.status };
+          if (have.qrCode) return have;
+        }
+        return have;
+      }
 
       let cfg: Awaited<ReturnType<SettingsService['getErpConfig']>> | null = null;
       try {
@@ -826,9 +855,7 @@ export class ErpOutboxService {
         }
         // Spaced out, not spun: the ERP is waiting on the government, and asking
         // it ten times a second answers nothing it did not answer the first time.
-        const left = until - Date.now();
-        if (left <= 0) break;
-        await new Promise((r) => setTimeout(r, Math.min(QR_DIRECT_RETRY_MS, left)));
+        if (!(await pause())) break;
       }
       return have;
     } catch (e) {
@@ -837,7 +864,9 @@ export class ErpOutboxService {
           e instanceof Error ? e.message : String(e)
         }`,
       );
-      return stored().catch(() => ({ qrCode: null, status: null }));
+      return stored()
+        .then((r) => ({ qrCode: r.qrCode, status: r.status }))
+        .catch(() => ({ qrCode: null, status: null }));
     }
   }
 
@@ -938,11 +967,15 @@ export class ErpOutboxService {
           ),
         );
       }
-      if (row.kind === 'SALE_INVOICE') {
+      if (row.kind === 'SALE_INVOICE' || row.kind === 'SALES_RETURN') {
         // The reply often already carries the QR. Taking it here is what makes
         // the rep's 8-second wait winnable: the alternative is reconcileJofotaraQr
         // discovering, a tick or several later, a value we were handed and threw
         // away. Harmless when the ERP does not send one — the poll still covers it.
+        //
+        // For a RETURN this is the ONLY way its QR arrives: the ERP files the
+        // credit note while answering this push and has no endpoint to ask
+        // about it afterwards, so a QR not taken here is never seen.
         await this.captureJofotaraFromReply(row.ref, lastData);
       }
       if (row.kind === 'SALE_INVOICE' && row.resultRef) {
@@ -2227,7 +2260,15 @@ export class ErpOutboxService {
     );
   }
 
-  /** `jofotaraQrCode` / `jofotaraStatus` out of an ERP reply, at either nesting. */
+  /**
+   * The QR and status out of an ERP reply. Two shapes are read:
+   *
+   *   - flat `jofotaraQrCode` / `jofotaraStatus`, at either nesting;
+   *   - `jofotara: { qrCode, status }`, which is what the ERP's own
+   *     `POST sales-invoices` and `POST sales-returns` answer with
+   *     (joFotaraFilingForApi). Without this the QR a return's reply carried was
+   *     dropped, and a return has no other way to get one.
+   */
   private extractJofotara(data: unknown): {
     qrCode: string | null;
     status: string | null;
@@ -2235,11 +2276,14 @@ export class ErpOutboxService {
     if (!data || typeof data !== 'object') return { qrCode: null, status: null };
     const top = data as Record<string, unknown>;
     const d = (top.data as Record<string, unknown> | undefined) ?? top;
+    const obj = (v: unknown): Record<string, unknown> | undefined =>
+      v && typeof v === 'object' ? (v as Record<string, unknown>) : undefined;
+    const filing = obj(d?.jofotara) ?? obj(top.jofotara);
     const str = (v: unknown): string | null =>
       typeof v === 'string' && v.trim() !== '' ? v : null;
     return {
-      qrCode: str(d?.jofotaraQrCode) ?? str(top.jofotaraQrCode),
-      status: str(d?.jofotaraStatus) ?? str(top.jofotaraStatus),
+      qrCode: str(d?.jofotaraQrCode) ?? str(top.jofotaraQrCode) ?? str(filing?.qrCode),
+      status: str(d?.jofotaraStatus) ?? str(top.jofotaraStatus) ?? str(filing?.status),
     };
   }
 

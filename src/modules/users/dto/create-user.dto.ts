@@ -151,6 +151,13 @@ export class CreateUserDto {
 
   @ApiPropertyOptional({
     description:
+      'The salesman may not print a sale or return until its JoFotara tax QR is ' +
+      'back from the ERP; the app waits for it instead of printing without one.',
+  })
+  @IsOptional() @IsBoolean() requireTaxQrToPrint?: boolean;
+
+  @ApiPropertyOptional({
+    description:
       'Reveals the Find Customers screen on the salesman app. Visibility only — ' +
       'the prospecting API itself is open to any authenticated user.',
   })
