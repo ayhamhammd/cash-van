@@ -23,12 +23,22 @@ export interface EodRow {
   returnsCreditFils: number; // returns left as the customer's credit — shown, never cash
   totalDiscountFils: number;
   expectedCashFils: number; // cashSales + collectedCash − cashRefunds (may be negative)
-  previousBalanceFils: number; // carried from prior settlements
-  totalDueFils: number; // expectedCash + previousBalance
+  previousBalanceFils: number; // carried from settlements that ended before this period
+  settledFils: number; // received in settlements of this period (already handed over)
+  totalDueFils: number; // expectedCash + previousBalance − settled
   visitCount: number; // customer visits in range
   noActionVisitCount: number; // visits with no voucher AND no collection that day
   damagedQty: number; // damaged/expired units returned in the period (0 when the feature is off)
   lastSettledTo: string | null;
+}
+
+/**
+ * What a rep still owes for a period: what he carried in, plus the period's
+ * expected cash, less what he already handed over in a settlement of it. After
+ * «تسوية» of the full amount this is 0, not the day's expected cash again.
+ */
+export function eodTotalDue(previousBalanceFils: number, expectedCashFils: number, settledFils: number): number {
+  return previousBalanceFils + expectedCashFils - settledFils;
 }
 
 export interface EodResponse {
@@ -436,10 +446,26 @@ export class ReportsService {
           AND h.in_date >= $1::date AND h.in_date < ($2::date + 1)
         GROUP BY r.id
       ),
+      -- What the rep carried INTO this period: the latest settlement that ended
+      -- before it. The latest one overall already contains a settled period, so
+      -- adding that period's expected cash on top counted it twice (BE-6).
       bal AS (
-        SELECT DISTINCT ON (rep_id) rep_id, new_balance_fils, period_to
+        SELECT DISTINCT ON (rep_id) rep_id, new_balance_fils
         FROM salesman_settlement
+        WHERE period_to < $1::date
         ORDER BY rep_id, created_at DESC
+      ),
+      -- Money already handed over for this period: settlements inside it.
+      setl AS (
+        SELECT rep_id, COALESCE(SUM(received_fils), 0) AS settled
+        FROM salesman_settlement
+        WHERE period_from >= $1::date AND period_to <= $2::date
+        GROUP BY rep_id
+      ),
+      last_settled AS (
+        SELECT rep_id, MAX(period_to) AS period_to
+        FROM salesman_settlement
+        GROUP BY rep_id
       ),
       vis AS (
         SELECT v.rep_id,
@@ -489,16 +515,19 @@ export class ReportsService {
         COALESCE(vp.cash_refunds,0)::bigint       AS "cashRefundsFils",
         COALESCE(disc.total_discount,0)::bigint   AS "totalDiscountFils",
         COALESCE(bal.new_balance_fils,0)::bigint  AS "previousBalanceFils",
+        COALESCE(setl.settled,0)::bigint          AS "settledFils",
         COALESCE(vis.visit_count,0)::int          AS "visitCount",
         COALESCE(vis.no_action_count,0)::int      AS "noActionVisitCount",
         CASE WHEN (SELECT damaged_returns_enabled FROM app_settings WHERE id = 1)
              THEN COALESCE(dmg.damaged_qty, 0) ELSE 0 END::int AS "damagedQty",
-        to_char(bal.period_to,'YYYY-MM-DD')       AS "lastSettledTo"
+        to_char(last_settled.period_to,'YYYY-MM-DD') AS "lastSettledTo"
       FROM reps r
       LEFT JOIN coll ON coll.rep_id = r.id
       LEFT JOIN vp   ON vp.rep_id   = r.id
       LEFT JOIN disc ON disc.rep_id = r.id
       LEFT JOIN bal  ON bal.rep_id  = r.id
+      LEFT JOIN setl ON setl.rep_id = r.id
+      LEFT JOIN last_settled ON last_settled.rep_id = r.id
       LEFT JOIN vis  ON vis.rep_id  = r.id
       LEFT JOIN dmg  ON dmg.rep_id  = r.id
       WHERE r.deleted_at IS NULL
@@ -521,6 +550,7 @@ export class ReportsService {
       const cashRefundsFils = n('cashRefundsFils');
       const expectedCashFils = n('cashSalesFils') + n('collectedCashFils') - cashRefundsFils;
       const previousBalanceFils = n('previousBalanceFils');
+      const settledFils = n('settledFils');
       return {
         repId: r.repId,
         repCode: r.repCode,
@@ -536,7 +566,8 @@ export class ReportsService {
         totalDiscountFils: n('totalDiscountFils'),
         expectedCashFils,
         previousBalanceFils,
-        totalDueFils: expectedCashFils + previousBalanceFils,
+        settledFils,
+        totalDueFils: eodTotalDue(previousBalanceFils, expectedCashFils, settledFils),
         visitCount: n('visitCount'),
         noActionVisitCount: n('noActionVisitCount'),
         damagedQty: n('damagedQty'),
@@ -571,6 +602,7 @@ export class ReportsService {
         totalDiscountFils: sum('totalDiscountFils'),
         expectedCashFils: sum('expectedCashFils'),
         previousBalanceFils: sum('previousBalanceFils'),
+        settledFils: sum('settledFils'),
         totalDueFils: sum('totalDueFils'),
         visitCount: sum('visitCount'),
         noActionVisitCount: sum('noActionVisitCount'),
@@ -592,7 +624,9 @@ export class ReportsService {
     if (dto.receivedFils < 0) throw new BadRequestException('receivedFils must be ≥ 0');
     const [row] = await this.eodRows(dto.from, dto.to, dto.repId);
     if (!row) throw new NotFoundException('No activity/rep for this period');
-    const newBalance = row.previousBalanceFils + row.expectedCashFils - dto.receivedFils;
+    // What is still owed for the period, less what is handed over now. A second
+    // settlement of the same period settles only what the first one left.
+    const newBalance = row.totalDueFils - dto.receivedFils;
     const saved = await this.settlements.save(
       this.settlements.create({
         repId: dto.repId,
@@ -607,7 +641,8 @@ export class ReportsService {
         cashReturnsFils: String(row.cashReturnsFils),
         cashRefundsFils: String(row.cashRefundsFils),
         totalDiscountFils: String(row.totalDiscountFils),
-        previousBalanceFils: String(row.previousBalanceFils),
+        // Stored so previous + expected − received = new still holds on the row.
+        previousBalanceFils: String(row.previousBalanceFils - row.settledFils),
         receivedFils: String(dto.receivedFils),
         newBalanceFils: String(newBalance),
         note: dto.note ?? null,
