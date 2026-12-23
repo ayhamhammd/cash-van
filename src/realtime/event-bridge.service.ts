@@ -271,6 +271,14 @@ export class EventBridgeService {
     if (repId) this.gateway.emitToRep(repId, 'store-order.changed', p);
   }
 
+  // A daily task was added, changed or removed for this salesman: only his
+  // phone needs it (it refreshes its list and, unless removed, rings).
+  @OnEvent('rep-task.changed')
+  onRepTaskChanged(p: Record<string, unknown>): void {
+    const repId = repIdOf(p);
+    if (repId) this.gateway.emitToRep(repId, 'rep-task.changed', p);
+  }
+
   @OnEvent('notification.created')
   onNotificationCreated(p: Record<string, unknown>): void {
     this.gateway.broadcast('notification.created', p);

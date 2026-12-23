@@ -56,6 +56,7 @@ import { OffersModule } from './modules/offers/offers.module';
 import { ProspectingModule } from './modules/prospecting/prospecting.module';
 import { AiInsightsModule } from './modules/ai-insights/ai-insights.module';
 import { TargetsModule } from './modules/targets/targets.module';
+import { RepTasksModule } from './modules/rep-tasks/rep-tasks.module';
 import { ArModule } from './modules/ar/ar.module';
 import { CashAccountsModule } from './modules/cash-accounts/cash-accounts.module';
 import { InvoiceTemplatesModule } from './modules/invoice-templates/invoice-templates.module';
@@ -130,6 +131,7 @@ import { StoreAppModule } from './modules/store-app/store-app.module';
     ProspectingModule,
     AiInsightsModule,
     TargetsModule,
+    RepTasksModule,
     ArModule,
     CashAccountsModule,
     InvoiceTemplatesModule,
